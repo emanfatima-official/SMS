@@ -3,62 +3,21 @@
 
 import { useState, useEffect } from "react";
 import {
-  Bell,
-  Search,
-  GraduationCap,
-  BookOpen,
-  UserCheck,
-  Users,
-  UserPlus,
-  Filter,
-  Zap,
-  PlusCircle,
-  Layers,
-  UserCog,
-  Eye,
-  Pencil,
-  Trash2,
-  BarChart3,
-  Building2,
-  Calendar,
-  Clock,
-  ChevronLeft,
-  ChevronRight,
-  X,
+  Bell, Search, GraduationCap, BookOpen, UserCheck, Users, UserPlus, Filter, Zap, PlusCircle, Layers, UserCog,
+  Eye, Pencil, Trash2, BarChart3, Building2, Calendar, Clock, ChevronLeft, ChevronRight, X, Lock,
 } from "lucide-react";
 import Link from "next/link";
 import { supabase } from "@/components/supabaseClient";
 import { GRADES, gradeShort, normGrade } from "@/components/gradeData";
+import { campuses } from "@/components/campusData";
 import { useProfile } from "@/components/profileContext";
 
 interface ClassRow {
-  id: string;
-  code: string;
-  name: string;
-  grade: string;
-  section: string;
-  teacher: string;
-  students_count: number;
-  status: string;
-  color: string;
-  academic_year: string;
-  created_at: string;
-  campus?: string | null;
+  id: string; code: string; name: string; grade: string; section: string; teacher: string;
+  students_count: number; status: string; color: string; academic_year: string; created_at: string; campus?: string | null;
 }
-
-interface StudentRow {
-  id: string;
-  status: string;
-  grade: string;
-  section: string;
-  campus: string;
-}
-
-interface TeacherRow {
-  name: string;
-  campus: string;
-}
-
+interface StudentRow { id: string; status: string; grade: string; section: string; campus: string }
+interface TeacherRow { name: string; campus: string }
 type ModalName = null | "upload" | "promote" | "cards" | "sections" | "teacher";
 
 const quick: { name: string; icon: typeof PlusCircle; cls: string; href?: string; action?: "sections" | "teacher" }[] = [
@@ -72,15 +31,12 @@ const card = "rounded-xl border border-slate-100 bg-white p-4 shadow-sm";
 const btn = "rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-brand";
 const field = "rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs outline-none";
 const gradeColors = ["#12c47a", "#9b4dff", "#1a6dff", "#f5a623", "#06b6d4", "#ec4899", "#6366f1", "#14b8a6", "#ef4444"];
+const campusList = campuses.filter((c) => !/^\s*all\b/i.test(c.name));
 const PAGE_SIZE = 12;
-// students counted as enrolled in a class
 const ENROLLED = ["active", "new admission"];
 
 const norm = (v: unknown) => String(v ?? "").trim().toLowerCase();
-
-function esc(v: unknown) {
-  return String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-}
+const esc = (v: unknown) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 function parseCsv(text: string): string[][] {
   const rows: string[][] = [];
@@ -132,7 +88,6 @@ function Modal({ title, onClose, children }: { title: string; onClose: () => voi
 }
 
 export default function Classes() {
-  // who is logged in: the admin sees every campus, a campus user sees only their own campus
   const { profile, isAdmin, campus: myCampus } = useProfile();
 
   const [classes, setClasses] = useState<ClassRow[]>([]);
@@ -141,17 +96,20 @@ export default function Classes() {
   const [pendingApps, setPendingApps] = useState(0);
   const [now, setNow] = useState<Date | null>(null);
 
-  const [campusSel, setCampusSel] = useState("");
-  // a campus user is always locked to their own campus
-  const campusFilter = isAdmin ? campusSel : myCampus;
+  // null = not chosen yet: a campus user starts on their own campus, the admin on All Campuses
+  const [campusSel, setCampusSel] = useState<string | null>(null);
+  const campusFilter = campusSel ?? (isAdmin ? "" : myCampus);
+  // the campus that a campus user is allowed to change (the admin can change every campus)
+  const canEditCampus = (campus: unknown) => isAdmin || norm(campus) === norm(myCampus);
+  const viewingOther = !isAdmin && !!myCampus && norm(campusFilter) !== norm(myCampus);
+  // the campus where new classes, sections and promotions are saved
+  const targetCampus = isAdmin ? campusFilter : myCampus;
 
-  // active filters (they change the list)
   const [search, setSearch] = useState("");
   const [gradeFilter, setGradeFilter] = useState("");
   const [sectionFilter, setSectionFilter] = useState("");
   const [teacherFilter, setTeacherFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
-  // draft filters of the side panel (they are applied with the Apply Filter button)
   const [dGrade, setDGrade] = useState("");
   const [dSection, setDSection] = useState("");
   const [dTeacher, setDTeacher] = useState("");
@@ -161,58 +119,41 @@ export default function Classes() {
   const [modal, setModal] = useState<ModalName>(null);
   const [busy, setBusy] = useState(false);
 
-  // bulk promotion / ID cards
   const [fromGrade, setFromGrade] = useState("");
   const [toGrade, setToGrade] = useState("");
   const [promoSection, setPromoSection] = useState("");
   const [cardGrade, setCardGrade] = useState("");
   const [cardSection, setCardSection] = useState("");
 
-  // manage sections / assign teacher
   const [secGrade, setSecGrade] = useState("");
   const [secLetter, setSecLetter] = useState("");
   const [secTeacher, setSecTeacher] = useState("");
   const [assignId, setAssignId] = useState("");
   const [assignTeacher, setAssignTeacher] = useState("");
 
+  // every user receives the classes of all campuses; only the own campus can be changed
   async function loadClasses() {
-    let cq = supabase.from("classes").select("*").order("created_at", { ascending: false });
-    // a campus user only receives the classes of their own campus
-    if (!isAdmin) cq = cq.ilike("campus", myCampus);
-    const { data, error } = await cq;
-    if (error) {
-      console.log(error);
-    } else {
-      setClasses(((data || []) as ClassRow[]).filter((c) => isAdmin || norm(c.campus) === norm(myCampus)));
-    }
+    const { data, error } = await supabase.from("classes").select("*").order("created_at", { ascending: false });
+    if (error) console.log(error);
+    else setClasses((data || []) as ClassRow[]);
   }
 
-  // read every student (the database returns at most 1000 rows per request)
   async function loadStudents() {
     const all: StudentRow[] = [];
     for (let p = 0; p < 40; p++) {
-      let sq = supabase.from("students").select("id,status,grade,section,campus");
-      if (!isAdmin) sq = sq.ilike("campus", myCampus);
-      const { data, error } = await sq.range(p * 1000, p * 1000 + 999);
-      if (error) {
-        console.log(error);
-        break;
-      }
+      const { data, error } = await supabase.from("students").select("id,status,grade,section,campus").range(p * 1000, p * 1000 + 999);
+      if (error) { console.log(error); break; }
       all.push(...((data || []) as StudentRow[]));
       if (!data || data.length < 1000) break;
     }
-    setStudents(all.filter((s) => isAdmin || norm(s.campus) === norm(myCampus)));
+    setStudents(all);
   }
 
   async function loadOthers() {
-    let aq = supabase.from("applications").select("status");
-    let tq = supabase.from("teachers").select("*");
-    if (!isAdmin) {
-      aq = aq.ilike("campus", myCampus);
-      tq = tq.ilike("campus", myCampus);
+    const [a, t] = await Promise.all([supabase.from("applications").select("status,campus"), supabase.from("teachers").select("*")]);
+    if (!a.error) {
+      setPendingApps((a.data || []).filter((x: any) => x.status === "Pending" && (isAdmin || norm(x.campus) === norm(myCampus))).length);
     }
-    const [a, t] = await Promise.all([aq, tq]);
-    if (!a.error) setPendingApps((a.data || []).filter((x: any) => x.status === "Pending").length);
     if (!t.error && t.data) {
       setTeacherRows(
         (t.data as any[])
@@ -223,7 +164,6 @@ export default function Classes() {
   }
 
   useEffect(() => {
-    // wait until we know who is logged in
     if (!isAdmin && !myCampus) return;
     loadClasses();
     loadStudents();
@@ -237,63 +177,48 @@ export default function Classes() {
     return () => clearInterval(t);
   }, []);
 
-  useEffect(() => {
-    setPage(1);
-  }, [search, gradeFilter, sectionFilter, teacherFilter, statusFilter, campusFilter]);
+  useEffect(() => { setPage(1); }, [search, gradeFilter, sectionFilter, teacherFilter, statusFilter, campusFilter]);
 
-  // ---------- Campus scope ----------
-  // The classes table has a campus column. The admin can narrow the list with the campus box.
-  const hasCampusCol = classes.some((c) => c.campus);
-  const scoped = classes.filter((c) => {
-    if (!isAdmin) return norm(c.campus) === norm(myCampus);
-    return !campusFilter || !hasCampusCol || norm(c.campus) === norm(campusFilter);
-  });
+  // ---------- Campus scope (what is shown) ----------
+  const scoped = classes.filter((c) => !campusFilter || norm(c.campus) === norm(campusFilter));
 
-  // ---------- Live student count of every class ----------
+  // ---------- Live student count of every class (per campus) ----------
   const countMap = new Map<string, number>();
   students.forEach((s) => {
     if (!ENROLLED.includes(norm(s.status))) return;
-    if (campusFilter && norm(s.campus) !== norm(campusFilter)) return;
-    const k = norm(normGrade(s.grade)) + "|" + norm(s.section);
+    const k = norm(s.campus) + "|" + norm(normGrade(s.grade)) + "|" + norm(s.section);
     countMap.set(k, (countMap.get(k) || 0) + 1);
   });
-  const countOf = (c: ClassRow) => countMap.get(norm(normGrade(c.grade)) + "|" + norm(c.section)) || 0;
+  const countOf = (c: ClassRow) => countMap.get(norm(c.campus) + "|" + norm(normGrade(c.grade)) + "|" + norm(c.section)) || 0;
 
   async function handleDelete(c: ClassRow) {
+    if (!canEditCampus(c.campus)) return alert("You can only delete the classes of your own campus.");
     const n = countOf(c);
     const msg = n > 0
       ? `${c.name} has ${n} enrolled student(s). Deleting the class will not delete the students. Delete this class anyway?`
       : `Do you want to delete ${c.name}?`;
     if (!confirm(msg)) return;
     const { error } = await supabase.from("classes").delete().eq("id", c.id);
-    if (error) {
-      alert("Could not delete: " + error.message);
-      return;
-    }
+    if (error) return alert("Could not delete: " + error.message);
     loadClasses();
   }
 
-  // ---------- Export ----------
+  // ---------- Export (read only, works for the viewed campus) ----------
   function exportClasses() {
     if (filteredClasses.length === 0) return alert("There are no classes to export.");
     const q2 = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
     const header = ["Class Name", "Grade", "Section", "Teacher", "Students", "Status", "Academic Year", "Campus"];
-    const lines = filteredClasses.map((c) =>
-      [c.name, c.grade, c.section, c.teacher, countOf(c), c.status, c.academic_year, c.campus].map(q2).join(",")
-    );
+    const lines = filteredClasses.map((c) => [c.name, c.grade, c.section, c.teacher, countOf(c), c.status, c.academic_year, c.campus].map(q2).join(","));
     downloadFile("classes.csv", [header.map(q2).join(","), ...lines].join("\n"));
   }
 
-  // ---------- Bulk Upload ----------
+  // ---------- Bulk Upload (own campus only) ----------
   function downloadTemplate() {
     downloadFile("classes-template.csv", "grade,section,teacher,academic_year\nGrade 1,A,Ms. Ayesha,2025-2026\nNursery,B,,2025-2026");
   }
 
   async function handleUpload(file: File) {
-    // every uploaded class is saved in one campus: the campus of the user, or the campus chosen at the top by the admin
-    const targetCampus = isAdmin ? campusFilter : myCampus;
     if (!targetCampus) return alert("Please select a campus at the top of the page first.");
-
     const rows = parseCsv((await file.text()).replace(/^\uFEFF/, ""));
     if (rows.length < 2) return alert("The file is empty or contains only a header row.");
     const head = rows[0].map((h) => h.trim().toLowerCase());
@@ -301,9 +226,7 @@ export default function Classes() {
     if (col("grade") < 0 || col("section") < 0) return alert("The file must contain 'grade' and 'section' columns. Download the template to see the format.");
 
     const seen = new Set(
-      classes
-        .filter((c) => norm(c.campus) === norm(targetCampus))
-        .map((c) => String(c.grade).trim().toLowerCase() + "|" + String(c.section).trim().toLowerCase())
+      classes.filter((c) => norm(c.campus) === norm(targetCampus)).map((c) => String(c.grade).trim().toLowerCase() + "|" + String(c.section).trim().toLowerCase())
     );
     const toAdd: any[] = [];
     const skipped: string[] = [];
@@ -319,8 +242,7 @@ export default function Classes() {
       toAdd.push({
         code: gradeShort(grade) + section,
         name: `${grade} - ${section}`,
-        grade,
-        section,
+        grade, section,
         teacher: col("teacher") >= 0 ? (r[col("teacher")] ?? "").trim() : "",
         students_count: 0,
         status: "Active",
@@ -337,10 +259,10 @@ export default function Classes() {
     if (error) return alert("Upload failed: " + error.message);
     setModal(null);
     loadClasses();
-    alert(`${toAdd.length} classes added.` + (skipped.length ? `\n${skipped.length} rows were skipped:\n` + skipped.slice(0, 8).join("\n") : ""));
+    alert(`${toAdd.length} classes added to ${targetCampus}.` + (skipped.length ? `\n${skipped.length} rows were skipped:\n` + skipped.slice(0, 8).join("\n") : ""));
   }
 
-  // ---------- Bulk Promotion ----------
+  // ---------- Bulk Promotion (own campus only) ----------
   const PASS_OUT = "__passout";
   const nextGrades = fromGrade ? GRADES.slice(GRADES.indexOf(fromGrade) + 1) : [];
 
@@ -348,20 +270,20 @@ export default function Classes() {
     if (!fromGrade || !toGrade) return alert("Please select both classes first.");
     let cq = supabase.from("students").select("id", { count: "exact", head: true }).eq("grade", fromGrade).eq("status", "Active");
     if (promoSection) cq = cq.eq("section", promoSection);
-    if (campusFilter) cq = cq.ilike("campus", campusFilter);
+    if (targetCampus) cq = cq.ilike("campus", targetCampus);
     const { count, error: cErr } = await cq;
     if (cErr) return alert("Problem while counting students: " + cErr.message);
     if (!count) return alert("No active students found in this class.");
 
     const target = toGrade === PASS_OUT ? "Pass Out (status: Passed Out)" : toGrade;
-    const missing = toGrade !== PASS_OUT && promoSection && !scoped.some((c) => c.grade === toGrade && c.section === promoSection);
-    if (!confirm(`Move ${count} students from ${fromGrade}${promoSection ? " - " + promoSection : ""} to ${target}?` + (campusFilter ? `\nCampus: ${campusFilter}` : "\nCampus: all campuses") + (missing ? `\n\nNote: the class ${toGrade} - ${promoSection} has not been created yet.` : ""))) return;
+    const missing = toGrade !== PASS_OUT && promoSection && !classes.some((c) => norm(c.campus) === norm(targetCampus) && c.grade === toGrade && c.section === promoSection);
+    if (!confirm(`Move ${count} students from ${fromGrade}${promoSection ? " - " + promoSection : ""} to ${target}?` + (targetCampus ? `\nCampus: ${targetCampus}` : "\nCampus: all campuses") + (missing ? `\n\nNote: the class ${toGrade} - ${promoSection} has not been created yet.` : ""))) return;
 
     setBusy(true);
     const patch = toGrade === PASS_OUT ? { status: "Passed Out" } : { grade: toGrade };
     let uq = supabase.from("students").update(patch).eq("grade", fromGrade).eq("status", "Active");
     if (promoSection) uq = uq.eq("section", promoSection);
-    if (campusFilter) uq = uq.ilike("campus", campusFilter);
+    if (targetCampus) uq = uq.ilike("campus", targetCampus);
     const { data, error } = await uq.select("id");
     setBusy(false);
     if (error) return alert("Promotion failed: " + error.message);
@@ -370,7 +292,7 @@ export default function Classes() {
     alert(`${(data || []).length} students promoted.`);
   }
 
-  // ---------- ID Cards ----------
+  // ---------- ID Cards (read only, works for the viewed campus) ----------
   async function printCards() {
     if (!cardGrade) return alert("Please select a class.");
     setBusy(true);
@@ -415,52 +337,42 @@ export default function Classes() {
     setModal(null);
   }
 
-  // ---------- Manage Sections: add a new section to a grade ----------
+  // ---------- Manage Sections / Assign Teacher (own campus only) ----------
   function openAction(a: "sections" | "teacher") {
-    setSecGrade("");
-    setSecLetter("");
-    setSecTeacher("");
-    setAssignId("");
-    setAssignTeacher("");
+    setSecGrade(""); setSecLetter(""); setSecTeacher(""); setAssignId(""); setAssignTeacher("");
     setModal(a);
   }
 
   async function addSection() {
-    const targetCampus = isAdmin ? campusFilter : myCampus;
     if (!targetCampus) return alert("Please select a campus at the top of the page first.");
     const letter = secLetter.trim().toUpperCase();
     if (!secGrade || !letter) return alert("Please select a grade and enter a section.");
     if (classes.some((c) => norm(c.campus) === norm(targetCampus) && norm(normGrade(c.grade)) === norm(secGrade) && norm(c.section) === norm(letter))) {
       return alert(`${secGrade} - ${letter} already exists in this campus.`);
     }
-    // reuse the academic year of an existing class of the same grade (or any class)
     const sameGrade = classes.find((c) => norm(normGrade(c.grade)) === norm(secGrade) && c.academic_year);
     const academicYear = sameGrade?.academic_year || classes.find((c) => c.academic_year)?.academic_year || "";
-
     const row: Record<string, any> = {
       code: gradeShort(secGrade) + letter,
       name: `${secGrade} - ${letter}`,
-      grade: secGrade,
-      section: letter,
+      grade: secGrade, section: letter,
       teacher: secTeacher.trim(),
-      students_count: 0,
-      status: "Active",
+      students_count: 0, status: "Active",
       color: gradeColors[GRADES.indexOf(secGrade) % gradeColors.length],
       academic_year: academicYear,
       campus: targetCampus,
     };
-
     setBusy(true);
     const { error } = await supabase.from("classes").insert(row);
     setBusy(false);
     if (error) return alert("Could not add the section: " + error.message);
     setModal(null);
     loadClasses();
-    alert(`${secGrade} - ${letter} added.`);
+    alert(`${secGrade} - ${letter} added to ${targetCampus}.`);
   }
 
-  // ---------- Assign Teacher ----------
-  const assignOptions = scoped.slice().sort((a, b) => {
+  // only the classes that the user is allowed to change
+  const assignOptions = scoped.filter((c) => canEditCampus(c.campus)).sort((a, b) => {
     const ia = GRADES.indexOf(a.grade), ib = GRADES.indexOf(b.grade);
     return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib) || String(a.section).localeCompare(String(b.section));
   });
@@ -473,6 +385,8 @@ export default function Classes() {
   async function saveTeacher() {
     if (!assignId) return alert("Please select a class.");
     if (!assignTeacher.trim()) return alert("Please enter the teacher's name.");
+    const cls = classes.find((c) => c.id === assignId);
+    if (!cls || !canEditCampus(cls.campus)) return alert("You can only change the classes of your own campus.");
     setBusy(true);
     const { data, error } = await supabase.from("classes").update({ teacher: assignTeacher.trim() }).eq("id", assignId).select("id");
     setBusy(false);
@@ -483,28 +397,12 @@ export default function Classes() {
   }
 
   // ---------- Filters ----------
-  function applyFilters() {
-    setGradeFilter(dGrade);
-    setSectionFilter(dSection);
-    setTeacherFilter(dTeacher);
-    setStatusFilter(dStatus);
-  }
+  function applyFilters() { setGradeFilter(dGrade); setSectionFilter(dSection); setTeacherFilter(dTeacher); setStatusFilter(dStatus); }
   function resetFilters() {
-    setSearch("");
-    setGradeFilter("");
-    setSectionFilter("");
-    setTeacherFilter("");
-    setStatusFilter("");
-    setDGrade("");
-    setDSection("");
-    setDTeacher("");
-    setDStatus("");
+    setSearch(""); setGradeFilter(""); setSectionFilter(""); setTeacherFilter(""); setStatusFilter("");
+    setDGrade(""); setDSection(""); setDTeacher(""); setDStatus("");
   }
-  // the Grade box above the table changes the filter directly
-  function changeTopGrade(v: string) {
-    setGradeFilter(v);
-    setDGrade(v);
-  }
+  function changeTopGrade(v: string) { setGradeFilter(v); setDGrade(v); }
 
   const q = search.trim().toLowerCase();
   const filteredClasses = scoped.filter(
@@ -521,12 +419,10 @@ export default function Classes() {
   const uniqueTeachers = Array.from(new Set(scoped.map((c) => c.teacher))).filter(Boolean);
   const teacherSuggestions = Array.from(
     new Set([
-      ...teacherRows.filter((t) => !campusFilter || norm(t.campus) === norm(campusFilter)).map((t) => t.name),
-      ...scoped.map((c) => c.teacher),
+      ...teacherRows.filter((t) => !targetCampus || norm(t.campus) === norm(targetCampus)).map((t) => t.name),
+      ...classes.filter((c) => !targetCampus || norm(c.campus) === norm(targetCampus)).map((c) => c.teacher),
     ])
-  )
-    .filter(Boolean)
-    .sort();
+  ).filter(Boolean).sort();
 
   // ---------- Pagination ----------
   const totalPages = Math.max(1, Math.ceil(filteredClasses.length / PAGE_SIZE));
@@ -536,7 +432,7 @@ export default function Classes() {
   const to = Math.min(currentPage * PAGE_SIZE, filteredClasses.length);
 
   // ---------- Stats ----------
-  const totalSections = new Set(scoped.map((c) => c.grade + "-" + c.section)).size;
+  const totalSections = new Set(scoped.map((c) => c.campus + "-" + c.grade + "-" + c.section)).size;
   const newThisMonth = scoped.filter((c) => {
     if (!c.created_at || !now) return false;
     const d = new Date(c.created_at);
@@ -553,24 +449,11 @@ export default function Classes() {
 
   // ---------- Class overview ----------
   const gradeCounts: Record<string, number> = {};
-  scoped.forEach((c) => {
-    gradeCounts[c.grade] = (gradeCounts[c.grade] || 0) + 1;
-  });
-  const gradeOverview = uniqueGrades.map((name, i) => ({
-    name,
-    count: gradeCounts[name] || 0,
-    color: gradeColors[i % gradeColors.length],
-  }));
-
+  scoped.forEach((c) => { gradeCounts[c.grade] = (gradeCounts[c.grade] || 0) + 1; });
+  const gradeOverview = uniqueGrades.map((name, i) => ({ name, count: gradeCounts[name] || 0, color: gradeColors[i % gradeColors.length] }));
   let acc = 0;
   const donutStyle = scoped.length
-    ? `conic-gradient(${gradeOverview
-        .map((g) => {
-          const start = acc;
-          acc += (g.count / scoped.length) * 100;
-          return `${g.color} ${start}% ${acc}%`;
-        })
-        .join(", ")})`
+    ? `conic-gradient(${gradeOverview.map((g) => { const start = acc; acc += (g.count / scoped.length) * 100; return `${g.color} ${start}% ${acc}%`; }).join(", ")})`
     : "conic-gradient(#e2e8f0 0 100%)";
 
   return (
@@ -579,26 +462,17 @@ export default function Classes() {
       <header className="flex h-12 items-center gap-4">
         <div className={field + " flex max-w-xl flex-1 items-center gap-2 bg-sky-50 py-3"}>
           <Search className="size-4 text-brand" />
-          <input
-            className="w-full bg-transparent outline-none"
-            placeholder="Search classes by name, grade, section..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
+          <input className="w-full bg-transparent outline-none" placeholder="Search classes by name, grade, section..." value={search} onChange={(e) => setSearch(e.target.value)} />
         </div>
         <div className="ml-auto flex items-center gap-5">
           <Link href="/admissions" className="relative" aria-label="Pending admissions">
             <Bell className="size-5 text-navy" />
             {pendingApps > 0 && (
-              <span className="absolute -right-2 -top-2 grid size-4 place-items-center rounded-full bg-red-500 text-[0.55rem] text-white">
-                {pendingApps}
-              </span>
+              <span className="absolute -right-2 -top-2 grid size-4 place-items-center rounded-full bg-red-500 text-[0.55rem] text-white">{pendingApps}</span>
             )}
           </Link>
           <div className="flex items-center gap-2">
-            <div className="grid size-10 place-items-center rounded-full bg-navy text-white">
-              {(profile?.fullName || "A").trim()[0]?.toUpperCase()}
-            </div>
+            <div className="grid size-10 place-items-center rounded-full bg-navy text-white">{(profile?.fullName || "A").trim()[0]?.toUpperCase()}</div>
             <div className="leading-tight">
               <b className="text-sm text-navy">{profile?.fullName || "Admin"}</b>
               <small className="block text-xs text-muted">{isAdmin ? "Administrator" : "Campus Staff"}</small>
@@ -610,9 +484,7 @@ export default function Classes() {
       {/* Title row */}
       <section className="flex items-start justify-between gap-3">
         <div>
-          <h1 className="flex items-center gap-3 text-3xl font-bold text-navy">
-            <GraduationCap className="size-9" /> Classes
-          </h1>
+          <h1 className="flex items-center gap-3 text-3xl font-bold text-navy"><GraduationCap className="size-9" /> Classes</h1>
           <p className="mt-1 text-sm text-muted">Manage and view all classes across branches and campuses.</p>
         </div>
         <div className="flex flex-col items-end gap-2">
@@ -627,16 +499,10 @@ export default function Classes() {
             </span>
             <label className="flex items-center gap-1 rounded-lg bg-violet-600 px-3 py-1.5 text-white">
               <Building2 className="size-4" />
-              {isAdmin ? (
-                <select className="bg-transparent text-xs font-medium outline-none" value={campusSel} onChange={(e) => setCampusSel(e.target.value)}>
-                  <option value="" className="text-black">All Campuses</option>
-                  <option value="Bader Colony Campus" className="text-black">Bader Colony Campus</option>
-                  <option value="Mega Road Campus" className="text-black">Mega Road Campus</option>
-                  <option value="Abbas Park Campus" className="text-black">Abbas Park Campus</option>
-                </select>
-              ) : (
-                <span className="text-xs font-medium">{myCampus}</span>
-              )}
+              <select className="bg-transparent text-xs font-medium outline-none" value={campusFilter} onChange={(e) => setCampusSel(e.target.value)}>
+                <option value="" className="text-black">All Campuses</option>
+                {campusList.map((c) => <option key={c.name} value={c.name} className="text-black">{c.name}</option>)}
+              </select>
             </label>
           </div>
           <div className="flex gap-2">
@@ -648,19 +514,22 @@ export default function Classes() {
         </div>
       </section>
 
+      {viewingOther && (
+        <div className="flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+          <Lock className="size-4 shrink-0" />
+          You are viewing {campusFilter || "all campuses"}. You can only view these classes. Only the classes of {myCampus} can be changed, and new classes, sections and promotions are saved in {myCampus}.
+        </div>
+      )}
+
       {/* Stats */}
       <section className="grid grid-cols-4 gap-4">
         {stats.map((s) => (
           <div key={s.title} className={"flex items-center gap-4 rounded-xl border px-5 py-4 shadow-sm " + s.box}>
-            <div className={"grid size-14 shrink-0 place-items-center rounded-full " + s.circle}>
-              <s.icon className="size-6" />
-            </div>
+            <div className={"grid size-14 shrink-0 place-items-center rounded-full " + s.circle}><s.icon className="size-6" /></div>
             <div className="leading-tight">
               <h4 className="text-sm font-semibold text-navy">{s.title}</h4>
               <div className="text-3xl font-bold text-navy">{s.value}</div>
-              <div className={"mt-0.5 flex items-center gap-1 text-[0.65rem] " + s.subColor}>
-                <s.icon className="size-3" /> {s.sub}
-              </div>
+              <div className={"mt-0.5 flex items-center gap-1 text-[0.65rem] " + s.subColor}><s.icon className="size-3" /> {s.sub}</div>
             </div>
           </div>
         ))}
@@ -668,12 +537,9 @@ export default function Classes() {
 
       {/* Classes list + right panel */}
       <section className="grid grid-cols-[2.4fr_1fr] gap-4">
-        {/* Classes list */}
         <div className={card + " p-5"}>
           <div className="mb-4 flex items-center gap-3">
-            <h3 className="mr-auto flex items-center gap-3 text-lg font-semibold text-navy">
-              <GraduationCap className="size-6" /> Classes List
-            </h3>
+            <h3 className="mr-auto flex items-center gap-3 text-lg font-semibold text-navy"><GraduationCap className="size-6" /> Classes List</h3>
             <div className={field + " flex w-60 items-center gap-2"}>
               <Search className="size-3.5 text-brand" />
               <input className="w-full bg-transparent outline-none" placeholder="Search classes..." value={search} onChange={(e) => setSearch(e.target.value)} />
@@ -687,30 +553,25 @@ export default function Classes() {
           <table className="w-full text-left text-xs">
             <thead className="bg-blue-50">
               <tr>
-                {["#", "Class Name", "Grade", "Section", "Teacher", "Students", "Status", "Actions"].map((h) => (
+                {["#", "Class Name", "Campus", "Grade", "Section", "Teacher", "Students", "Status", "Actions"].map((h) => (
                   <th key={h} className="px-3 py-3 font-semibold text-navy">{h}</th>
                 ))}
               </tr>
             </thead>
             <tbody>
-              {pageRows.length === 0 && (
-                <tr><td colSpan={8} className="p-4 text-center text-muted">No classes found.</td></tr>
-              )}
+              {pageRows.length === 0 && <tr><td colSpan={9} className="p-4 text-center text-muted">No classes found.</td></tr>}
               {pageRows.map((c, i) => (
                 <tr key={c.id} className="border-b border-slate-100 text-muted">
                   <td className="px-3 py-3.5">{(currentPage - 1) * PAGE_SIZE + i + 1}</td>
                   <td className="px-3 py-3.5">
                     <div className="flex items-center gap-2">
-                      <span className="grid size-7 place-items-center rounded-lg text-[0.65rem] font-bold text-white" style={{ background: c.color }}>
-                        {c.code}
-                      </span>
+                      <span className="grid size-7 place-items-center rounded-lg text-[0.65rem] font-bold text-white" style={{ background: c.color }}>{c.code}</span>
                       {c.name}
                     </div>
                   </td>
+                  <td className="px-3 py-3.5">{c.campus || "-"}</td>
                   <td className="px-3 py-3.5">
-                    <span className="grid size-6 place-items-center rounded-md text-[0.7rem] font-bold text-white" style={{ background: c.color || "#1a6dff" }}>
-                      {gradeShort(c.grade)}
-                    </span>
+                    <span className="grid size-6 place-items-center rounded-md text-[0.7rem] font-bold text-white" style={{ background: c.color || "#1a6dff" }}>{gradeShort(c.grade)}</span>
                   </td>
                   <td className="px-3 py-3.5">{c.section}</td>
                   <td className="px-3 py-3.5">
@@ -719,23 +580,19 @@ export default function Classes() {
                       {c.teacher || "Not assigned"}
                     </div>
                   </td>
-                  <td className="px-3 py-3.5">
-                    <span className="flex items-center gap-1.5">
-                      <Users className="size-4 text-brand" /> {countOf(c)}
-                    </span>
-                  </td>
+                  <td className="px-3 py-3.5"><span className="flex items-center gap-1.5"><Users className="size-4 text-brand" /> {countOf(c)}</span></td>
                   <td className="px-3 py-3.5">
                     <span className={"rounded-full px-2.5 py-0.5 " + (norm(c.status) === "active" ? "bg-emerald-100 text-emerald-700" : "bg-slate-200 text-slate-600")}>{c.status}</span>
                   </td>
                   <td className="px-3 py-3.5">
-                    <span className="flex items-center gap-4">
-                      <Link href={`/classes/edit/${c.id}`} aria-label="Edit class">
-                        <Pencil className="size-4 text-brand hover:opacity-70" />
-                      </Link>
-                      <button type="button" onClick={() => handleDelete(c)} aria-label="Delete class">
-                        <Trash2 className="size-4 text-red-500 hover:opacity-70" />
-                      </button>
-                    </span>
+                    {canEditCampus(c.campus) ? (
+                      <span className="flex items-center gap-4">
+                        <Link href={`/classes/edit/${c.id}`} aria-label="Edit class"><Pencil className="size-4 text-brand hover:opacity-70" /></Link>
+                        <button type="button" onClick={() => handleDelete(c)} aria-label="Delete class"><Trash2 className="size-4 text-red-500 hover:opacity-70" /></button>
+                      </span>
+                    ) : (
+                      <span className="flex items-center gap-1 text-[0.65rem] text-slate-400"><Lock className="size-3.5" /> View only</span>
+                    )}
                   </td>
                 </tr>
               ))}
@@ -745,56 +602,33 @@ export default function Classes() {
           <div className="mt-4 flex items-center justify-between text-xs text-muted">
             <span>Showing {from}-{to} of {filteredClasses.length} classes</span>
             <div className="flex items-center gap-2">
-              <button type="button" disabled={currentPage === 1} onClick={() => setPage(currentPage - 1)} className="grid size-8 place-items-center rounded-md border border-slate-200 disabled:opacity-40">
-                <ChevronLeft className="size-4" />
-              </button>
+              <button type="button" disabled={currentPage === 1} onClick={() => setPage(currentPage - 1)} className="grid size-8 place-items-center rounded-md border border-slate-200 disabled:opacity-40"><ChevronLeft className="size-4" /></button>
               {Array.from({ length: totalPages }, (_, i) => i + 1).map((n) => (
-                <button
-                  key={n}
-                  type="button"
-                  onClick={() => setPage(n)}
-                  className={"grid size-8 place-items-center rounded-md border text-xs " + (n === currentPage ? "border-brand bg-brand text-white" : "border-slate-200 text-navy")}
-                >
-                  {n}
-                </button>
+                <button key={n} type="button" onClick={() => setPage(n)} className={"grid size-8 place-items-center rounded-md border text-xs " + (n === currentPage ? "border-brand bg-brand text-white" : "border-slate-200 text-navy")}>{n}</button>
               ))}
-              <button type="button" disabled={currentPage === totalPages} onClick={() => setPage(currentPage + 1)} className="grid size-8 place-items-center rounded-md border border-slate-200 disabled:opacity-40">
-                <ChevronRight className="size-4" />
-              </button>
+              <button type="button" disabled={currentPage === totalPages} onClick={() => setPage(currentPage + 1)} className="grid size-8 place-items-center rounded-md border border-slate-200 disabled:opacity-40"><ChevronRight className="size-4" /></button>
             </div>
           </div>
         </div>
 
         {/* Right panel */}
         <div className="flex flex-col gap-4">
-          {/* Quick Actions */}
           <div className={card}>
-            <h3 className="mb-3 flex items-center gap-2 text-base font-semibold text-navy">
-              <Zap className="size-5 text-brand" /> Quick Actions
-            </h3>
+            <h3 className="mb-3 flex items-center gap-2 text-base font-semibold text-navy"><Zap className="size-5 text-brand" /> Quick Actions</h3>
             <div className="grid grid-cols-2 gap-3">
               {quick.map((qk) => {
                 const cls = "flex flex-col items-center justify-center gap-2 rounded-lg px-2 py-5 text-xs font-medium " + qk.cls;
                 return qk.href ? (
-                  <Link key={qk.name} href={qk.href} className={cls}>
-                    <qk.icon className="size-6" />
-                    {qk.name}
-                  </Link>
+                  <Link key={qk.name} href={qk.href} className={cls}><qk.icon className="size-6" />{qk.name}</Link>
                 ) : (
-                  <button key={qk.name} type="button" onClick={() => openAction(qk.action!)} className={cls}>
-                    <qk.icon className="size-6" />
-                    {qk.name}
-                  </button>
+                  <button key={qk.name} type="button" onClick={() => openAction(qk.action!)} className={cls}><qk.icon className="size-6" />{qk.name}</button>
                 );
               })}
             </div>
           </div>
 
-          {/* Filter Classes */}
           <div className={card}>
-            <h3 className="mb-3 flex items-center gap-2 text-base font-semibold text-navy">
-              <Filter className="size-5 text-brand" /> Filter Classes
-            </h3>
+            <h3 className="mb-3 flex items-center gap-2 text-base font-semibold text-navy"><Filter className="size-5 text-brand" /> Filter Classes</h3>
             <div className="flex flex-col gap-3">
               <div>
                 <label className="mb-1 block text-xs text-muted">Grade</label>
@@ -832,16 +666,12 @@ export default function Classes() {
             </div>
           </div>
 
-          {/* Class Overview */}
           <div className={card}>
-            <h3 className="mb-3 flex items-center gap-2 text-base font-semibold text-navy">
-              <BarChart3 className="size-5 text-brand" /> Class Overview
-            </h3>
+            <h3 className="mb-3 flex items-center gap-2 text-base font-semibold text-navy"><BarChart3 className="size-5 text-brand" /> Class Overview</h3>
             <div className="flex items-center justify-around">
               <div className="grid size-24 place-items-center rounded-full" style={{ background: donutStyle }}>
                 <span className="grid size-16 place-content-center rounded-full bg-white text-center text-[0.55rem] text-muted">
-                  Total Classes
-                  <b className="text-base text-navy">{scoped.length}</b>
+                  Total Classes<b className="text-base text-navy">{scoped.length}</b>
                 </span>
               </div>
               <ul className="space-y-1.5 text-[0.65rem]">
@@ -860,21 +690,11 @@ export default function Classes() {
 
       {modal === "upload" && (
         <Modal title="Bulk Upload Classes" onClose={() => setModal(null)}>
-          <p className="mb-3 text-xs text-muted">The CSV file should have these columns: <b>grade</b>, <b>section</b> (required), <b>teacher</b>, <b>academic_year</b> (optional). Classes that already exist are skipped. The classes are added to {campusFilter || "the campus you select at the top"}.</p>
+          <p className="mb-3 text-xs text-muted">The CSV file should have these columns: <b>grade</b>, <b>section</b> (required), <b>teacher</b>, <b>academic_year</b> (optional). Classes that already exist are skipped. The classes are added to <b>{targetCampus || "the campus you select at the top"}</b>.</p>
           <button type="button" onClick={downloadTemplate} className={btn + " mb-3"}>Download template</button>
           <label className="flex cursor-pointer items-center justify-center rounded-lg bg-brand py-2.5 text-xs font-medium text-white">
             {busy ? "Uploading..." : "Choose CSV file"}
-            <input
-              type="file"
-              accept=".csv"
-              className="hidden"
-              disabled={busy}
-              onChange={(e) => {
-                const f = e.target.files?.[0];
-                e.target.value = "";
-                if (f) handleUpload(f);
-              }}
-            />
+            <input type="file" accept=".csv" className="hidden" disabled={busy} onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) handleUpload(f); }} />
           </label>
         </Modal>
       )}
@@ -904,10 +724,8 @@ export default function Classes() {
                 {uniqueSections.map((s) => <option key={s} value={s}>{s}</option>)}
               </select>
             </div>
-            <p className="text-muted">Only <b>Active</b> students are promoted{campusFilter ? ` in ${campusFilter}` : ""}. The section stays the same.</p>
-            <button type="button" onClick={runPromotion} disabled={busy} className="rounded-lg bg-brand py-2.5 font-medium text-white disabled:opacity-60">
-              {busy ? "Promoting..." : "Promote Students"}
-            </button>
+            <p className="text-muted">Only <b>Active</b> students are promoted{targetCampus ? ` in ${targetCampus}` : ""}. The section stays the same.</p>
+            <button type="button" onClick={runPromotion} disabled={busy} className="rounded-lg bg-brand py-2.5 font-medium text-white disabled:opacity-60">{busy ? "Promoting..." : "Promote Students"}</button>
           </div>
         </Modal>
       )}
@@ -929,9 +747,7 @@ export default function Classes() {
                 {uniqueSections.map((s) => <option key={s} value={s}>{s}</option>)}
               </select>
             </div>
-            <button type="button" onClick={printCards} disabled={busy} className="rounded-lg bg-brand py-2.5 font-medium text-white disabled:opacity-60">
-              {busy ? "Loading..." : "Print ID Cards"}
-            </button>
+            <button type="button" onClick={printCards} disabled={busy} className="rounded-lg bg-brand py-2.5 font-medium text-white disabled:opacity-60">{busy ? "Loading..." : "Print ID Cards"}</button>
           </div>
         </Modal>
       )}
@@ -939,7 +755,7 @@ export default function Classes() {
       {modal === "sections" && (
         <Modal title="Manage Sections" onClose={() => setModal(null)}>
           <div className="flex flex-col gap-3 text-xs">
-            <p className="text-muted">Add a new section (for example A, B or C) to a grade. It is created as a new class in {campusFilter || "the campus you select at the top"}.</p>
+            <p className="text-muted">Add a new section (for example A, B or C) to a grade. It is created as a new class in <b>{targetCampus || "the campus you select at the top"}</b>.</p>
             <div>
               <label className="mb-1 block text-muted">Grade</label>
               <select className={field + " w-full"} value={secGrade} onChange={(e) => setSecGrade(e.target.value)}>
@@ -959,13 +775,11 @@ export default function Classes() {
               <p className="rounded-lg bg-blue-50 px-3 py-2 text-muted">
                 Existing sections of {secGrade}:{" "}
                 <b className="text-navy">
-                  {scoped.filter((c) => norm(normGrade(c.grade)) === norm(secGrade)).map((c) => c.section).sort().join(", ") || "none yet"}
+                  {classes.filter((c) => norm(c.campus) === norm(targetCampus) && norm(normGrade(c.grade)) === norm(secGrade)).map((c) => c.section).sort().join(", ") || "none yet"}
                 </b>
               </p>
             )}
-            <button type="button" onClick={addSection} disabled={busy} className="rounded-lg bg-brand py-2.5 font-medium text-white disabled:opacity-60">
-              {busy ? "Adding..." : "Add Section"}
-            </button>
+            <button type="button" onClick={addSection} disabled={busy} className="rounded-lg bg-brand py-2.5 font-medium text-white disabled:opacity-60">{busy ? "Adding..." : "Add Section"}</button>
           </div>
         </Modal>
       )}
@@ -977,25 +791,19 @@ export default function Classes() {
               <label className="mb-1 block text-muted">Class</label>
               <select className={field + " w-full"} value={assignId} onChange={(e) => pickAssignClass(e.target.value)}>
                 <option value="">Select class</option>
-                {assignOptions.map((c) => (
-                  <option key={c.id} value={c.id}>{c.name}{c.teacher ? ` (current: ${c.teacher})` : ""}</option>
-                ))}
+                {assignOptions.map((c) => <option key={c.id} value={c.id}>{c.name} - {c.campus}{c.teacher ? ` (current: ${c.teacher})` : ""}</option>)}
               </select>
             </div>
             <div>
               <label className="mb-1 block text-muted">Teacher</label>
               <input className={field + " w-full"} list="teacher-suggestions" placeholder="Enter teacher name" value={assignTeacher} onChange={(e) => setAssignTeacher(e.target.value)} />
             </div>
-            <button type="button" onClick={saveTeacher} disabled={busy} className="rounded-lg bg-brand py-2.5 font-medium text-white disabled:opacity-60">
-              {busy ? "Saving..." : "Save Teacher"}
-            </button>
+            <button type="button" onClick={saveTeacher} disabled={busy} className="rounded-lg bg-brand py-2.5 font-medium text-white disabled:opacity-60">{busy ? "Saving..." : "Save Teacher"}</button>
           </div>
         </Modal>
       )}
 
-      <datalist id="teacher-suggestions">
-        {teacherSuggestions.map((t) => <option key={t} value={t} />)}
-      </datalist>
+      <datalist id="teacher-suggestions">{teacherSuggestions.map((t) => <option key={t} value={t} />)}</datalist>
     </main>
   );
 }

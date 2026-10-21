@@ -3,14 +3,16 @@
 import { useState, useEffect, use } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { ArrowLeft, UsersRound, ClipboardList, UserCog, Save, RotateCcw } from "lucide-react";
+import { ArrowLeft, UsersRound, ClipboardList, UserCog, Save, RotateCcw, Lock } from "lucide-react";
 import { supabase } from "@/components/supabaseClient";
 import { GRADES, gradeShort } from "@/components/gradeData";
+import { useProfile } from "@/components/profileContext";
 
 const field = "flex w-full items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs";
 const label = "mb-1 block text-xs font-medium text-navy";
 const input = "w-full text-xs outline-none placeholder:text-slate-400 bg-transparent";
 const card = "rounded-xl bg-white p-4 shadow-sm";
+const norm = (v: unknown) => String(v ?? "").trim().toLowerCase();
 
 interface FormState {
   name: string;
@@ -24,7 +26,9 @@ interface FormState {
 export default function EditClass({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
   const router = useRouter();
+  const { isAdmin, campus: myCampus } = useProfile();
   const [form, setForm] = useState<FormState | null>(null);
+  const [classCampus, setClassCampus] = useState("");
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -34,6 +38,7 @@ export default function EditClass({ params }: { params: Promise<{ id: string }> 
         alert("Class nahi mili: " + error.message);
         return;
       }
+      setClassCampus(String(data.campus ?? ""));
       setForm({
         name: data.name,
         grade: data.grade || "",
@@ -52,6 +57,7 @@ export default function EditClass({ params }: { params: Promise<{ id: string }> 
 
   async function handleSave() {
     if (!form) return;
+    if (!isAdmin && norm(classCampus) !== norm(myCampus)) return alert("You can only change the classes of your own campus.");
     setSaving(true);
     const code = gradeShort(form.grade) + form.section;
     const { error } = await supabase
@@ -78,6 +84,24 @@ export default function EditClass({ params }: { params: Promise<{ id: string }> 
     return <main className="p-4 text-sm text-muted">Loading...</main>;
   }
 
+  // a campus user cannot change the class of another campus
+  if (!isAdmin && !myCampus) {
+    return <main className="p-4 text-sm text-muted">Loading...</main>;
+  }
+  if (!isAdmin && norm(classCampus) !== norm(myCampus)) {
+    return (
+      <main className="flex flex-col gap-3 p-4">
+        <Link href="/classes" className="flex w-fit items-center gap-1 text-xs text-muted hover:text-brand">
+          <ArrowLeft className="size-4" /> Back to Classes
+        </Link>
+        <div className="flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+          <Lock className="size-4 shrink-0" />
+          This class belongs to {classCampus || "another campus"}. You can only view it. Only the classes of {myCampus} can be changed.
+        </div>
+      </main>
+    );
+  }
+
   return (
     <main className="flex flex-col gap-3 p-4">
       <Link href="/classes" className="flex w-fit items-center gap-1 text-xs text-muted hover:text-brand">
@@ -90,7 +114,7 @@ export default function EditClass({ params }: { params: Promise<{ id: string }> 
         </div>
         <div>
           <h1 className="text-xl font-bold text-navy">Edit Class</h1>
-          <p className="text-xs text-muted">Update class information.</p>
+          <p className="text-xs text-muted">Update class information{classCampus ? ` (${classCampus})` : ""}.</p>
         </div>
       </section>
 
