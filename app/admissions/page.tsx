@@ -5,7 +5,7 @@ import { useState, useEffect, useRef, ReactNode } from "react";
 import Link from "next/link";
 import {
   Bell, Calendar, Building2, FileText, CheckCircle2, Clock, XCircle, Zap, ClipboardEdit,
-  GraduationCap, Users, BarChart3, Eye, Pencil, X, Download, Printer, Upload, CreditCard,
+  GraduationCap, Users, BarChart3, Eye, Pencil, X, Download, Printer, Upload, CreditCard, Lock,
 } from "lucide-react";
 import { supabase } from "@/components/supabaseClient";
 import { GRADES } from "@/components/gradeData";
@@ -205,13 +205,20 @@ function Modal({ title, onClose, children }: { title: string; onClose: () => voi
 export default function Admissions() {
   const fileRef = useRef<HTMLInputElement>(null);
 
-  // who is logged in: the admin sees every campus, a campus user sees only their own campus
+  // who is logged in: the admin can change every campus,
+  // a campus user can see every campus but can only change their own campus
   const { profile, isAdmin, campus: myCampus } = useProfile();
 
   const [applications, setApplications] = useState<Application[]>([]);
-  const [campusSel, setCampusSel] = useState("");
-  // a campus user is always locked to their own campus
-  const campusFilter = isAdmin ? campusSel : myCampus;
+  // null = the user has not picked anything yet, so the dropdown opens on the default
+  // (admin: All Campuses, campus user: their own campus)
+  const [campusSel, setCampusSel] = useState<string | null>(null);
+  const campusFilter = campusSel ?? (isAdmin ? "" : myCampus);
+
+  // a campus user can edit only the applications of their own campus
+  const canEdit = (a: Application) => isAdmin || sameText(a.campus, myCampus);
+  // true while a campus user is looking at other campuses (or All Campuses)
+  const viewingOthers = !isAdmin && !sameText(campusFilter, myCampus);
 
   // view / edit windows
   const [modal, setModal] = useState<null | "view" | "edit">(null);
@@ -226,16 +233,17 @@ export default function Admissions() {
   const [rStatus, setRStatus] = useState("");
   const [rFrom, setRFrom] = useState("");
   const [rTo, setRTo] = useState("");
-  // in the report window a campus user is also locked to their own campus
-  const repCampus = isAdmin ? rCampus : myCampus;
+  // the report is read-only, so every user can choose any campus
+  const repCampus = rCampus;
 
+  // every user receives the applications of ALL campuses (campus users get view only on the others)
   async function loadApplications() {
-    let q = supabase.from("applications").select("*").order("created_at", { ascending: false });
-    // a campus user only receives the data of their own campus
-    if (!isAdmin) q = q.ilike("campus", myCampus);
-    const { data, error } = await q;
+    const { data, error } = await supabase
+      .from("applications")
+      .select("*")
+      .order("created_at", { ascending: false });
     if (error) console.log(error);
-    else setApplications((data as Application[]).filter((a) => isAdmin || sameText(a.campus, myCampus)));
+    else setApplications((data as Application[]) || []);
   }
 
   useEffect(() => {
@@ -259,6 +267,10 @@ export default function Admissions() {
   }
 
   function openEdit(a: Application) {
+    if (!canEdit(a)) {
+      alert("You can only edit applications of your own campus.");
+      return;
+    }
     const form: Record<string, string> = {};
     EDIT_FIELDS.forEach((f) => {
       if (!f.always && !(f.key in a)) return;
@@ -275,6 +287,11 @@ export default function Admissions() {
 
   async function saveEdit() {
     if (!active) return;
+    // safety check: a campus user can never change another campus's application
+    if (!canEdit(active)) {
+      alert("You can only edit applications of your own campus.");
+      return;
+    }
     if (!(editForm.name || "").trim()) {
       alert("Student name is required.");
       return;
@@ -360,7 +377,7 @@ export default function Admissions() {
     URL.revokeObjectURL(url);
   }
 
-  // Exports EVERY column of the applications shown for the selected campus
+  // Exports EVERY column of the applications shown for the selected campus (read only, allowed for everyone)
   function exportCSV() {
     if (visible.length === 0) return alert("There are no applications to export.");
     saveCSV("admission_applications.csv", visible);
@@ -414,7 +431,7 @@ export default function Admissions() {
       alert("Upload failed: " + error.message);
       return;
     }
-    alert(out.length + " application(s) uploaded.");
+    alert(out.length + " application(s) uploaded" + (!isAdmin ? " into " + myCampus : "") + ".");
     loadApplications();
   }
 
@@ -521,27 +538,35 @@ export default function Admissions() {
             <div className={field + " flex items-center gap-1 bg-white"}>
               <Calendar className="size-3.5 text-muted" /> September 2025
             </div>
+            {/* every user gets the dropdown; a campus user starts on their own campus */}
             <label className="flex items-center gap-1 rounded-lg bg-violet-600 px-3 py-1.5 text-white">
               <Building2 className="size-4" />
-              {isAdmin ? (
-                <select className="bg-transparent text-xs font-medium outline-none" value={campusSel} onChange={(e) => setCampusSel(e.target.value)}>
-                  <option value="" className="text-black">All Campuses</option>
-                  <option value="Bader Colony Campus" className="text-black">Bader Colony Campus</option>
-                  <option value="Mega Road Campus" className="text-black">Mega Road Campus</option>
-                  <option value="Abbas Park Campus" className="text-black">Abbas Park Campus</option>
-                </select>
-              ) : (
-                <span className="text-xs font-medium">{myCampus}</span>
-              )}
+              <select className="bg-transparent text-xs font-medium outline-none" value={campusFilter} onChange={(e) => setCampusSel(e.target.value)}>
+                <option value="" className="text-black">All Campuses</option>
+                {CAMPUSES.map((c) => (
+                  <option key={c} value={c} className="text-black">{c}</option>
+                ))}
+              </select>
             </label>
           </div>
           <div className="flex gap-2">
+            {/* Bulk Upload always saves into the user's own campus */}
             <button type="button" className={btn} onClick={() => fileRef.current?.click()}><Upload className="size-4" /> Bulk Upload</button>
             <button type="button" className={btn} onClick={exportCSV}><Download className="size-4" /> Export</button>
             <button type="button" className={btn} onClick={printIdCards}><CreditCard className="size-4" /> ID Cards</button>
           </div>
         </div>
       </section>
+
+      {viewingOthers && (
+        <section className="flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+          <Lock className="size-4 shrink-0" />
+          <span>
+            You are viewing {campusFilter ? <b>{campusFilter}</b> : <b>all campuses</b>}. You can only view the applications of other campuses.
+            Only the applications of <b>{myCampus}</b> can be edited.
+          </span>
+        </section>
+      )}
 
       <section className="grid grid-cols-4 gap-3">
         {stats.map((s) => (
@@ -639,7 +664,11 @@ export default function Admissions() {
                 <td className="p-2">
                   <span className="flex items-center gap-3 text-brand">
                     <button type="button" onClick={() => openView(a)} aria-label="View application"><Eye className="size-4" /></button>
-                    <button type="button" onClick={() => openEdit(a)} aria-label="Edit application"><Pencil className="size-4" /></button>
+                    {canEdit(a) ? (
+                      <button type="button" onClick={() => openEdit(a)} aria-label="Edit application"><Pencil className="size-4" /></button>
+                    ) : (
+                      <span className="flex items-center gap-1 text-[0.65rem] text-muted"><Lock className="size-3" /> View only</span>
+                    )}
                   </span>
                 </td>
               </tr>
@@ -661,7 +690,9 @@ export default function Admissions() {
           </div>
           <div className="mt-4 flex justify-end gap-2">
             <button type="button" onClick={() => setModal(null)} className="rounded-lg border border-slate-300 bg-white px-4 py-1.5 text-xs text-navy">Close</button>
-            <button type="button" onClick={() => openEdit(active)} className="rounded-lg bg-brand px-4 py-1.5 text-xs text-white">Edit</button>
+            {canEdit(active) && (
+              <button type="button" onClick={() => openEdit(active)} className="rounded-lg bg-brand px-4 py-1.5 text-xs text-white">Edit</button>
+            )}
           </div>
         </Modal>
       )}
@@ -728,9 +759,9 @@ export default function Admissions() {
             <div className="grid grid-cols-4 gap-3 text-xs">
               <div>
                 <label className="mb-1 block font-medium text-navy">Campus</label>
-                <select className={field + " w-full"} value={repCampus} disabled={!isAdmin} onChange={(e) => setRCampus(e.target.value)}>
-                  {isAdmin && <option value="">All Campuses</option>}
-                  {(isAdmin ? CAMPUSES : [myCampus]).map((c) => <option key={c} value={c}>{c}</option>)}
+                <select className={field + " w-full"} value={repCampus} onChange={(e) => setRCampus(e.target.value)}>
+                  <option value="">All Campuses</option>
+                  {CAMPUSES.map((c) => <option key={c} value={c}>{c}</option>)}
                 </select>
               </div>
               <div>
@@ -770,10 +801,10 @@ export default function Admissions() {
             <div className="mt-4 max-h-56 overflow-y-auto rounded-lg border border-slate-200">
               <table className="w-full text-left text-xs">
                 <thead className="sticky top-0 bg-blue-50">
-                  <tr>{["#", "Student Name", "Class", "Campus", "Date", "Status"].map((h) => <th key={h} className="p-2 font-semibold text-navy">{h}</th>)}</tr>
+                  <tr>{["#", "Application ID", "Student Name", "Class", "Campus", "Date", "Status"].map((h) => <th key={h} className="p-2 font-semibold text-navy">{h}</th>)}</tr>
                 </thead>
                 <tbody>
-                  {repList.length === 0 && <tr><td colSpan={6} className="p-4 text-center text-muted">No applications match these options.</td></tr>}
+                  {repList.length === 0 && <tr><td colSpan={7} className="p-4 text-center text-muted">No applications match these options.</td></tr>}
                   {repList.slice(0, 50).map((a, i) => (
                     <tr key={a.id} className="border-b border-slate-100">
                       <td className="p-2">{i + 1}</td>
