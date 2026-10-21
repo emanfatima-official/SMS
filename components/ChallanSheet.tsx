@@ -1,0 +1,216 @@
+"use client";
+
+export interface ChallanData {
+  no: string;
+  studentName: string;
+  registrationNo: string;
+  rollNo: string;
+  className: string;
+  fatherName: string;
+  campusLabel: string;
+  dueDate: string; // YYYY-MM-DD
+  heads: { name: string; amount: number }[];
+  total: number;
+  special: { category: string; concession: number } | null;
+}
+
+const COPIES = [
+  {
+    title: "Copy 1 - Bank Copy",
+    head: "Instructions for Bank:",
+    border: "#93c5fd",
+    bg: "#dbeafe",
+    notes: ["Accept this challan with the total amount.", "Do not write anything on the challan.", "Keep the bank's receipt as proof of payment."],
+  },
+  {
+    title: "Copy 2 - Student Copy",
+    head: "Instructions for Student:",
+    border: "#86efac",
+    bg: "#dcfce7",
+    notes: ["Keep this copy for your record.", "Do not lose this challan.", "Payment confirmation will be updated after bank verification."],
+  },
+  {
+    title: "Copy 3 - School Copy",
+    head: "Instructions for School:",
+    border: "#c4b5fd",
+    bg: "#ede9fe",
+    notes: ["Keep this copy for school records.", "Attach with student's payment file.", "Verify and update payment status in system."],
+  },
+];
+
+// Code 39 patterns: n = narrow, w = wide (bar, space, bar, ...)
+const C39: Record<string, string> = {
+  "0": "nnnwwnwnn", "1": "wnnwnnnnw", "2": "nnwwnnnnw", "3": "wnwwnnnnn", "4": "nnnwwnnnw",
+  "5": "wnnwwnnnn", "6": "nnwwwnnnn", "7": "nnnwnnwnw", "8": "wnnwnnwnn", "9": "nnwwnnwnn",
+  A: "wnnnnwnnw", B: "nnwnnwnnw", C: "wnwnnwnnn", D: "nnnnwwnnw", E: "wnnnwwnnn", F: "nnwnwwnnn",
+  G: "nnnnnwwnw", H: "wnnnnwwnn", I: "nnwnnwwnn", J: "nnnnwwwnn", K: "wnnnnnnww", L: "nnwnnnnww",
+  M: "wnwnnnnwn", N: "nnnnwnnww", O: "wnnnwnnwn", P: "nnwnwnnwn", Q: "nnnnnnwww", R: "wnnnnnwwn",
+  S: "nnwnnnwwn", T: "nnnnwnwwn", U: "wwnnnnnnw", V: "nwwnnnnnw", W: "wwwnnnnnn", X: "nwnnwnnnw",
+  Y: "wwnnwnnnn", Z: "nwwnwnnnn", "*": "nwnnwnwnn",
+};
+
+function Barcode({ value }: { value: string }) {
+  const text = "*" + value.toUpperCase().replace(/[^0-9A-Z]/g, "") + "*";
+  const rects: { x: number; w: number }[] = [];
+  let x = 0;
+  for (const ch of text) {
+    const pat = C39[ch];
+    if (!pat) continue;
+    for (let i = 0; i < 9; i++) {
+      const w = pat[i] === "w" ? 3 : 1;
+      if (i % 2 === 0) rects.push({ x, w });
+      x += w;
+    }
+    x += 1;
+  }
+  return (
+    <svg viewBox={`0 0 ${x} 40`} preserveAspectRatio="none" style={{ width: 190, height: 38 }}>
+      {rects.map((r, i) => (
+        <rect key={i} x={r.x} y={0} width={r.w} height={40} fill="#111" />
+      ))}
+    </svg>
+  );
+}
+
+const ones = ["", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten", "Eleven", "Twelve", "Thirteen", "Fourteen", "Fifteen", "Sixteen", "Seventeen", "Eighteen", "Nineteen"];
+const tens = ["", "", "Twenty", "Thirty", "Forty", "Fifty", "Sixty", "Seventy", "Eighty", "Ninety"];
+function below1000(n: number): string {
+  const out: string[] = [];
+  if (n >= 100) {
+    out.push(ones[Math.floor(n / 100)] + " Hundred");
+    n %= 100;
+  }
+  if (n >= 20) out.push(tens[Math.floor(n / 10)] + (n % 10 ? " " + ones[n % 10] : ""));
+  else if (n > 0) out.push(ones[n]);
+  return out.join(" ");
+}
+function inWords(n: number): string {
+  n = Math.round(n);
+  if (n <= 0) return "Rupees Zero Only";
+  const parts: string[] = [];
+  const m = Math.floor(n / 1000000);
+  const t = Math.floor((n % 1000000) / 1000);
+  const r = n % 1000;
+  if (m) parts.push(below1000(m) + " Million");
+  if (t) parts.push(below1000(t) + " Thousand");
+  if (r) parts.push(below1000(r));
+  return "Rupees " + parts.join(" ") + " Only";
+}
+
+const num = (n: number) => Math.round(n).toLocaleString("en-US");
+function fmtDate(s: string) {
+  const d = new Date(s + "T12:00:00");
+  return isNaN(d.getTime()) ? "-" : d.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
+}
+
+// Same number as the one in Get Challan, because it is made from the student id in the same way
+export function challanNo(id: string) {
+  let h = 0;
+  for (const c of id) h = (h * 31 + c.charCodeAt(0)) % 1000000;
+  return "FC" + new Date().getFullYear() + String(h).padStart(6, "0");
+}
+
+export default function ChallanSheet({ data, copies = 3 }: { data: ChallanData; copies?: number }) {
+  const shown = COPIES.slice(0, copies);
+  return (
+    <>
+      <style>{`
+        @page { size: A4 landscape; margin: 8mm; }
+        @media print {
+          body * { visibility: hidden !important; }
+          #challan-print, #challan-print * { visibility: visible !important; }
+          #challan-print { position: absolute; left: 0; top: 0; width: 100%; }
+          * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+        }
+      `}</style>
+
+      <div id="challan-print" className="grid gap-4" style={{ gridTemplateColumns: `repeat(${copies}, minmax(0, 1fr))` }}>
+        {shown.map((c) => (
+          <div key={c.title} className="overflow-hidden rounded-xl bg-white" style={{ border: `2px solid ${c.border}` }}>
+            <div className="px-3 py-2 text-sm font-semibold text-navy" style={{ background: c.bg }}>{c.title}</div>
+            <div className="p-3">
+              <div className="flex items-center gap-3 border-b border-slate-200 pb-2">
+                <div className="grid size-14 shrink-0 place-items-center rounded-full bg-blue-100 text-xs font-bold text-brand">MMHS</div>
+                <div>
+                  <b className="block text-sm text-navy">Muslim Model High School Pattoki</b>
+                  {data.campusLabel && <i className="block text-[0.7rem] text-brand">{data.campusLabel}</i>}
+                  <i className="block text-[0.65rem] text-brand">Knowledge | Discipline | Success</i>
+                </div>
+              </div>
+
+              <h4 className="my-2 text-center text-base font-bold text-navy">FEE CHALLAN</h4>
+              <table className="w-full text-[0.72rem] text-navy">
+                <tbody>
+                  {[
+                    ["Challan No.", data.no],
+                    ["Student Name", data.studentName],
+                    ["Registration No", data.registrationNo || "-"],
+                    ["Roll No", data.rollNo || "-"],
+                    ["Class", data.className || "-"],
+                    ["Father Name", data.fatherName || "-"],
+                    ["Due Date", fmtDate(data.dueDate)],
+                  ].map(([k, v]) => (
+                    <tr key={k}>
+                      <td className="w-24 py-0.5">{k}</td>
+                      <td className="w-3">:</td>
+                      <td>{v}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+
+              <table className="mt-2 w-full border border-blue-300 text-[0.72rem] text-navy">
+                <thead>
+                  <tr className="bg-blue-100">
+                    <th className="w-10 border border-blue-300 px-1 py-0.5 text-left font-semibold">S.No.</th>
+                    <th className="border border-blue-300 px-1 py-0.5 text-left font-semibold">Fee Head</th>
+                    <th className="border border-blue-300 px-1 py-0.5 text-right font-semibold">Amount (Rs.)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.heads.map((h, i) => (
+                    <tr key={h.name}>
+                      <td className="border border-blue-200 px-1 py-0.5 text-center">{i + 1}</td>
+                      <td className="border border-blue-200 px-1 py-0.5">{h.name}</td>
+                      <td className="border border-blue-200 px-1 py-0.5 text-right">{num(h.amount)}</td>
+                    </tr>
+                  ))}
+                  <tr className="bg-blue-100 font-semibold">
+                    <td className="border border-blue-300 px-1 py-0.5" />
+                    <td className="border border-blue-300 px-1 py-0.5">Total Amount</td>
+                    <td className="border border-blue-300 px-1 py-0.5 text-right">{num(data.total)}</td>
+                  </tr>
+                </tbody>
+              </table>
+              <p className="mt-1 text-center text-[0.62rem] text-navy">({inWords(data.total)})</p>
+
+              {data.special && (
+                <div className="mt-2 rounded border border-emerald-300 bg-emerald-50 px-2 py-1 text-center text-[0.68rem] font-semibold text-emerald-700">
+                  Special Category Student ({data.special.category}) - Concession Rs {num(data.special.concession)}
+                  <div className="text-[0.58rem] font-normal">The concession is already adjusted in the fees above.</div>
+                </div>
+              )}
+
+              <div className="mt-2 flex flex-col items-center">
+                <Barcode value={data.no} />
+                <b className="text-[0.7rem] text-navy">{data.no}</b>
+              </div>
+
+              <div className="mt-2 flex items-end justify-between gap-3">
+                <div className="text-[0.6rem] text-navy">
+                  <b>{c.head}</b>
+                  <ul className="mt-0.5 list-disc pl-3 text-brand">
+                    {c.notes.map((n) => <li key={n}>{n}</li>)}
+                  </ul>
+                </div>
+                <div className="shrink-0 border-t border-slate-500 pt-0.5 text-center text-[0.6rem] italic text-navy" style={{ width: 90 }}>
+                  Authorized Signature
+                </div>
+              </div>
+            </div>
+          </div>
+        ))}
+      </div>
+    </>
+  );
+}

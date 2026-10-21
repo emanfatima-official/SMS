@@ -1,0 +1,724 @@
+"use client";
+/* eslint-disable @typescript-eslint/no-explicit-any */
+
+import { useState, useEffect } from "react";
+import Link from "next/link";
+import {
+  Search,
+  Building2,
+  GraduationCap,
+  Users,
+  Calendar,
+  ArrowLeft,
+  User,
+  Phone,
+  CheckCircle2,
+  XCircle,
+  Database,
+  List,
+  Zap,
+  Download,
+  ChevronDown,
+  Printer,
+  Eye,
+  History,
+  BookOpen,
+  X,
+} from "lucide-react";
+import { campuses } from "@/components/campusData";
+import { supabase } from "@/components/supabaseClient";
+import { buildXlsx } from "@/components/xlsxExport";
+
+const campusList = campuses.filter((c) => !/^\s*all\b/i.test(c.name));
+const card = "rounded-xl bg-white p-4 shadow-sm";
+const box = "flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-navy";
+
+function sameText(a: unknown, b: unknown) {
+  return String(a ?? "").trim().toLowerCase() === String(b ?? "").trim().toLowerCase();
+}
+function gradeNumber(g: unknown): number {
+  const n = parseInt(String(g ?? "").replace(/\D/g, ""), 10);
+  return isNaN(n) ? 0 : n;
+}
+function toISODate(d: Date) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+function money(n: number) {
+  return "Rs. " + Math.round(n).toLocaleString("en-US");
+}
+function esc(v: unknown) {
+  return String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+function campusLabel(c: unknown) {
+  const v = String(c ?? "").trim();
+  return v ? (/campus/i.test(v) ? v : v + " Campus") : "-";
+}
+function fmtDate(s: string) {
+  const d = new Date(s.slice(0, 10) + "T12:00:00");
+  return !s || isNaN(d.getTime()) ? "-" : d.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
+}
+
+const nameOf = (s: any) => String(s?.name ?? s?.full_name ?? s?.student_name ?? "Unnamed student");
+const fatherOf = (s: any) => String(s?.father_name ?? s?.father ?? "");
+const rollOf = (s: any) => String(s?.roll_number ?? s?.roll_no ?? "");
+const amountOf = (r: any) => Number(r.amount || 0);
+const paidOf = (r: any) => Number(r.paid_amount || 0);
+const pendingOf = (r: any) => Math.max(0, amountOf(r) - paidOf(r));
+const isPaid = (r: any) =>
+  String(r.status || "").toLowerCase() === "paid" || (amountOf(r) > 0 && paidOf(r) >= amountOf(r));
+const statusOf = (r: any): "Paid" | "Partially Paid" | "Not Paid" => (isPaid(r) ? "Paid" : paidOf(r) > 0 ? "Partially Paid" : "Not Paid");
+const dateOf = (r: any) => String(r.due_date || r.paid_date || r.created_at || "").slice(0, 10);
+
+function statusPill(s: string) {
+  if (s === "Paid") return "bg-emerald-100 text-emerald-700";
+  if (s === "Partially Paid") return "bg-amber-100 text-amber-700";
+  return "bg-red-100 text-red-600";
+}
+
+export default function StudentFeeStatus() {
+  const [students, setStudents] = useState<any[]>([]);
+  const [fees, setFees] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [now, setNow] = useState<Date | null>(null);
+
+  const [term, setTerm] = useState("");
+  const [fCampus, setFCampus] = useState("");
+  const [fClass, setFClass] = useState("");
+  const [fSection, setFSection] = useState("");
+  const [results, setResults] = useState<any[] | null>(null);
+  const [studentId, setStudentId] = useState("");
+
+  const [tab, setTab] = useState<"status" | "history" | "ledger">("status");
+  const [feeCampus, setFeeCampus] = useState("");
+  const [view, setView] = useState<any | null>(null);
+  const [dlBusy, setDlBusy] = useState(false);
+  const [dlMenu, setDlMenu] = useState(false);
+
+  useEffect(() => {
+    setNow(new Date());
+    async function load() {
+      const [s, f] = await Promise.all([supabase.from("students").select("*"), supabase.from("student_fees").select("*")]);
+      if (s.error) console.log(s.error);
+      if (f.error) console.log(f.error);
+      setStudents(s.data || []);
+      setFees(f.data || []);
+      setLoading(false);
+    }
+    load();
+  }, []);
+
+  const sectionOptions = Array.from(new Set(students.map((s) => String(s.section ?? "").trim()).filter(Boolean))).sort();
+
+  function runSearch() {
+    const q = term.trim().toLowerCase();
+    const found = students.filter(
+      (s) =>
+        (!q || [nameOf(s), rollOf(s), String(s.id)].some((v) => v.toLowerCase().includes(q))) &&
+        (!fCampus || sameText(s.campus, fCampus)) &&
+        (!fClass || gradeNumber(s.grade) === Number(fClass)) &&
+        (!fSection || sameText(s.section, fSection))
+    );
+    if (found.length === 0) {
+      setResults([]);
+      return;
+    }
+    if (found.length === 1) {
+      pick(found[0]);
+      return;
+    }
+    setResults(found.slice(0, 20));
+  }
+
+  function pick(s: any) {
+    setStudentId(String(s.id));
+    setResults(null);
+    setFeeCampus("");
+    setTab("status");
+  }
+
+  const student = students.find((s) => String(s.id) === studentId);
+
+  const studentFees = student
+    ? fees
+        .filter(
+          (r) =>
+            (r.student_id && String(r.student_id) === String(student.id)) ||
+            (!r.student_id && sameText(r.student_name, nameOf(student)) && (!r.roll_no || sameText(r.roll_no, rollOf(student))))
+        )
+        .sort((a, b) => (dateOf(a) < dateOf(b) ? -1 : 1))
+    : [];
+
+  const rows = studentFees.filter((r) => !feeCampus || sameText(r.campus, feeCampus));
+
+  const totalPaid = studentFees.reduce((s, r) => s + paidOf(r), 0);
+  const totalPending = studentFees.reduce((s, r) => s + pendingOf(r), 0);
+  const paidCount = studentFees.filter(isPaid).length;
+  const pendingCount = studentFees.length - paidCount;
+
+  // campus-wise breakdown of this student's fee records
+  const byCampus = new Map<string, { paid: number; pending: number }>();
+  studentFees.forEach((r) => {
+    const k = String(r.campus || student?.campus || "Unknown");
+    const c = byCampus.get(k) || { paid: 0, pending: 0 };
+    if (isPaid(r)) c.paid += 1;
+    else c.pending += 1;
+    byCampus.set(k, c);
+  });
+  const campusCards = Array.from(byCampus.entries()).map(([name, c]) => ({
+    name,
+    ...c,
+    percent: c.paid + c.pending ? Math.round((c.paid / (c.paid + c.pending)) * 100) : 0,
+  }));
+  const mainCampus = campusCards.find((c) => sameText(c.name, student?.campus)) || campusCards[0];
+
+  const monthLabel = (r: any) => {
+    const d = dateOf(r);
+    const dt = new Date(d + "T12:00:00");
+    return d && !isNaN(dt.getTime()) ? dt.toLocaleDateString("en-US", { month: "long", year: "numeric" }) : "-";
+  };
+
+  function receiptHTML(r: any) {
+    return `<html><head><title>Receipt</title><style>
+      body{font-family:Arial,sans-serif;padding:30px;max-width:520px;margin:auto}
+      h1{text-align:center;color:#0b3fa8;margin:0}h3{text-align:center;margin:4px 0 16px}
+      table{width:100%;border-collapse:collapse;font-size:13px}td{padding:6px;border-bottom:1px solid #ddd}
+      td:first-child{color:#555;width:40%}.s{margin-top:40px;text-align:right;font-size:12px}
+    </style></head><body>
+      <h1>Muslim Model High School Pattoki</h1><h3>Fee Payment Receipt</h3>
+      <table>
+        <tr><td>Receipt No</td><td>${esc(r.receipt_no || "-")}</td></tr>
+        <tr><td>Student</td><td>${esc(nameOf(student))}</td></tr>
+        <tr><td>Class / Roll No</td><td>${esc(gradeNumber(student?.grade) || "-")} / ${esc(rollOf(student) || "-")}</td></tr>
+        <tr><td>Campus</td><td>${esc(campusLabel(r.campus || student?.campus))}</td></tr>
+        <tr><td>Fee</td><td>${esc(r.fee_type || "Fee")} (${esc(monthLabel(r))})</td></tr>
+        <tr><td>Fee Amount</td><td>${money(amountOf(r))}</td></tr>
+        <tr><td>Paid Amount</td><td><b>${money(paidOf(r))}</b></td></tr>
+        <tr><td>Payment Date</td><td>${esc(r.paid_date ? fmtDate(String(r.paid_date)) : "-")}</td></tr>
+        <tr><td>Method</td><td>${esc(r.method || "-")}</td></tr>
+        <tr><td>Status</td><td>${statusOf(r)}</td></tr>
+      </table><div class="s">Authorized Signature</div></body></html>`;
+  }
+
+  function printReceipt(r: any) {
+    const w = window.open("", "_blank");
+    if (!w) return alert("Please allow pop-ups to print the receipt.");
+    w.document.write(receiptHTML(r));
+    w.document.close();
+    w.focus();
+    setTimeout(() => w.print(), 300);
+  }
+
+  function printLatestReceipt() {
+    const paid = studentFees.filter((r) => paidOf(r) > 0).sort((a, b) => (String(a.paid_date || "") < String(b.paid_date || "") ? 1 : -1));
+    if (!student) return alert("Please select a student first.");
+    if (paid.length === 0) return alert("This student has no payments yet.");
+    printReceipt(paid[0]);
+  }
+
+  function downloadReport() {
+    if (!student) return alert("Please select a student first.");
+    if (rows.length === 0) return alert("There are no fee records to download.");
+    const q = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+    const header = ["Month", "Fee Type", "Fee Amount", "Payment Status", "Paid Amount", "Campus", "Payment Date", "Receipt No"];
+    const lines = rows.map((r) =>
+      [monthLabel(r), r.fee_type, amountOf(r), statusOf(r), paidOf(r), campusLabel(r.campus), r.paid_date || "", r.receipt_no || ""].map(q).join(",")
+    );
+    const blob = new Blob([[header.map(q).join(","), ...lines].join("\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `fee_status_${nameOf(student).replace(/\s+/g, "_")}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  // download the list of students whose fee is still pending (follows the Campus / Class / Section filters above)
+  async function downloadPendingList(format: "xlsx" | "csv") {
+    setDlBusy(true);
+    try {
+      // read every row page by page, because the database returns at most 1000 rows per request
+      const readAll = async (table: string, cols: string) => {
+        const out: any[] = [];
+        for (let p = 0; p < 50; p++) {
+          const { data, error } = await supabase.from(table).select(cols).range(p * 1000, p * 1000 + 999);
+          if (error) throw new Error(error.message);
+          out.push(...((data || []) as any[]));
+          if (!data || data.length < 1000) break;
+        }
+        return out;
+      };
+      const [stu, fee] = await Promise.all([
+        readAll("students", "id,name,grade,section,roll_no,roll_number,campus"),
+        readAll("student_fees", "student_id,student_name,roll_no,amount,paid_amount,status"),
+      ]);
+
+      const owed = (r: any) => (isPaid(r) ? 0 : pendingOf(r));
+      const byId = new Map<string, number>();
+      const noId: any[] = [];
+      fee.forEach((r) => {
+        if (r.student_id) byId.set(String(r.student_id), (byId.get(String(r.student_id)) || 0) + owed(r));
+        else noId.push(r);
+      });
+
+      const list = stu
+        .map((st) => {
+          let pending = byId.get(String(st.id)) || 0;
+          noId.forEach((r) => {
+            if (sameText(r.student_name, nameOf(st)) && (!r.roll_no || sameText(r.roll_no, rollOf(st)))) pending += owed(r);
+          });
+          return { st, pending };
+        })
+        .filter(
+          ({ st, pending }) =>
+            pending > 0 &&
+            (!fCampus || sameText(st.campus, fCampus)) &&
+            (!fClass || gradeNumber(st.grade) === Number(fClass)) &&
+            (!fSection || sameText(st.section, fSection))
+        )
+        .sort(
+          (a, b) =>
+            gradeNumber(a.st.grade) - gradeNumber(b.st.grade) ||
+            String(a.st.section ?? "").localeCompare(String(b.st.section ?? "")) ||
+            nameOf(a.st).localeCompare(nameOf(b.st))
+        );
+
+      if (list.length === 0) {
+        alert("No students with pending fees were found" + (fCampus || fClass || fSection ? " for the selected Campus / Class / Section." : "."));
+        return;
+      }
+
+      const head = ["S.No.", "Student Name", "Class", "Section", "Roll No", "Pending Fee (Rs.)"];
+      const body: (string | number)[][] = list.map(({ st, pending }, i) => [
+        i + 1,
+        nameOf(st),
+        gradeNumber(st.grade) ? "Class " + gradeNumber(st.grade) : String(st.grade || "-"),
+        String(st.section || "-"),
+        rollOf(st) || "-",
+        Math.round(pending),
+      ]);
+      body.push(["", "Total", "", "", "", Math.round(list.reduce((t, x) => t + x.pending, 0))]);
+      const out = [head, ...body];
+
+      let blob: Blob;
+      if (format === "xlsx") {
+        blob = new Blob([buildXlsx(out, "Pending Students", true).buffer as ArrayBuffer], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+      } else {
+        const q = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+        blob = new Blob(["\ufeff" + out.map((r) => r.map(q).join(",")).join("\r\n")], { type: "text/csv;charset=utf-8;" });
+      }
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `pending_fee_students_${toISODate(new Date())}.${format}`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (e: any) {
+      alert("Could not download the list: " + (e?.message || "unknown error"));
+    } finally {
+      setDlBusy(false);
+    }
+  }
+
+  // ledger with running balance
+  let running = 0;
+  const ledger = studentFees.map((r) => {
+    running += amountOf(r) - paidOf(r);
+    return { r, balance: running };
+  });
+  const history = studentFees
+    .filter((r) => paidOf(r) > 0)
+    .sort((a, b) => (String(a.paid_date || "") < String(b.paid_date || "") ? 1 : -1));
+
+  const show = (t: string) => (loading ? "-" : t);
+
+  const quick = [
+    { name: "View All Campuses", note: "Access all campuses", icon: Building2, bg: "#eaf4ff", ic: "#1a6dff", onClick: () => setFeeCampus("") },
+    { name: "Download Fee Report", note: "Get detailed fee reports", icon: Download, bg: "#fdecf3", ic: "#ec2d6e", onClick: downloadReport },
+    { name: "Print Receipt", note: "Generate receipt for payment", icon: Printer, bg: "#f1ecff", ic: "#6d3df0", onClick: printLatestReceipt },
+  ];
+
+  return (
+    <main className="flex flex-col gap-3 p-5">
+      {/* Title row */}
+      <section className="flex items-start justify-between gap-3">
+        <div>
+          <h1 className="text-3xl font-bold text-navy">Student Fee Status</h1>
+          <p className="text-sm text-brand">Check fee status of any student across all campuses.</p>
+        </div>
+        <div className="flex items-center gap-3">
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setDlMenu(!dlMenu)}
+              disabled={dlBusy}
+              className="flex items-center gap-2 rounded-lg bg-brand px-4 py-2.5 text-xs font-medium text-white shadow-sm hover:opacity-90 disabled:opacity-60"
+            >
+              <Download className="size-4" /> {dlBusy ? "Preparing list..." : "Download Pending Students List"} <ChevronDown className="size-4" />
+            </button>
+            {dlMenu && (
+              <>
+                <div className="fixed inset-0 z-10" onClick={() => setDlMenu(false)} />
+                <div className="absolute right-0 top-12 z-20 w-56 overflow-hidden rounded-lg border border-slate-200 bg-white text-xs text-navy shadow-lg">
+                  <button
+                    type="button"
+                    className="block w-full px-4 py-2.5 text-left hover:bg-blue-50"
+                    onClick={() => {
+                      setDlMenu(false);
+                      downloadPendingList("xlsx");
+                    }}
+                  >
+                    Download as Excel (.xlsx)
+                  </button>
+                  <button
+                    type="button"
+                    className="block w-full border-t border-slate-100 px-4 py-2.5 text-left hover:bg-blue-50"
+                    onClick={() => {
+                      setDlMenu(false);
+                      downloadPendingList("csv");
+                    }}
+                  >
+                    Download as CSV (.csv)
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+          <div className={box + " min-w-52 shadow-sm"}>
+            <Calendar className="size-4 text-brand" />
+            {now ? now.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "short", year: "numeric" }) : ""}
+          </div>
+        </div>
+      </section>
+
+      {/* Search row */}
+      <section className={card + " relative"}>
+        <div className="grid grid-cols-[1.5fr_1fr_0.9fr_1fr_auto] items-center gap-3">
+          <div className={box}>
+            <Search className="size-4 text-brand" />
+            <input
+              className="w-full bg-transparent text-xs outline-none"
+              placeholder="Search by Student ID, Name or Roll No..."
+              value={term}
+              onChange={(e) => setTerm(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && runSearch()}
+            />
+          </div>
+          <div className={box}>
+            <Building2 className="size-5 text-brand" />
+            <div className="w-full">
+              <span className="block text-[0.6rem] text-muted">Select Campus</span>
+              <select className="w-full bg-transparent text-xs outline-none" value={fCampus} onChange={(e) => setFCampus(e.target.value)}>
+                <option value="">All Campuses</option>
+                {campusList.map((c) => <option key={c.name} value={c.name}>{c.name}</option>)}
+              </select>
+            </div>
+          </div>
+          <div className={box}>
+            <GraduationCap className="size-5 text-brand" />
+            <div className="w-full">
+              <span className="block text-[0.6rem] text-muted">Class</span>
+              <select className="w-full bg-transparent text-xs outline-none" value={fClass} onChange={(e) => setFClass(e.target.value)}>
+                <option value="">All Classes</option>
+                {Array.from({ length: 10 }, (_, i) => <option key={i} value={i + 1}>Class {i + 1}</option>)}
+              </select>
+            </div>
+          </div>
+          <div className={box}>
+            <Users className="size-5 text-brand" />
+            <div className="w-full">
+              <span className="block text-[0.6rem] text-muted">Section</span>
+              <select className="w-full bg-transparent text-xs outline-none" value={fSection} onChange={(e) => setFSection(e.target.value)}>
+                <option value="">All Sections</option>
+                {sectionOptions.map((s) => <option key={s} value={s}>{s}</option>)}
+              </select>
+            </div>
+          </div>
+          <button type="button" onClick={runSearch} className="flex items-center justify-center gap-2 rounded-lg bg-brand px-8 py-3.5 text-sm font-medium text-white hover:opacity-90">
+            <Search className="size-4" /> Search
+          </button>
+        </div>
+
+        {results !== null && (
+          <div className="mt-3 max-h-64 overflow-y-auto rounded-lg border border-slate-200">
+            {results.length === 0 && <div className="p-3 text-center text-xs text-muted">No students found. Try different options.</div>}
+            {results.map((s) => (
+              <button key={s.id} type="button" onClick={() => pick(s)} className="flex w-full items-center justify-between gap-3 border-b border-slate-100 px-3 py-2 text-left text-xs hover:bg-blue-50">
+                <span className="text-navy">{nameOf(s)}</span>
+                <span className="text-muted">
+                  {gradeNumber(s.grade) ? "Class " + gradeNumber(s.grade) : ""} {s.section ? "- " + s.section : ""} {rollOf(s) ? "| Roll " + rollOf(s) : ""} {s.campus ? "| " + s.campus : ""}
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {!student ? (
+        <section className="rounded-xl bg-white p-12 text-center text-sm text-muted shadow-sm">
+          {loading ? "Loading..." : "Search for a student above to see the fee status."}
+        </section>
+      ) : (
+        <>
+          {/* Student card */}
+          <section className="grid grid-cols-[1.1fr_1fr_auto] items-center gap-4 rounded-xl bg-white p-4 shadow-sm">
+            <div className="flex items-center gap-4">
+              <div className="grid size-20 shrink-0 place-items-center rounded-full bg-blue-100 text-brand">
+                <User className="size-10" />
+              </div>
+              <div className="text-sm text-brand">
+                <b className="block text-2xl font-bold text-brand">{nameOf(student)}</b>
+                <span>Class {gradeNumber(student.grade) || "-"}  -  Section {student.section || "-"}  |  Roll No: {rollOf(student) || "-"}</span>
+                <span className="block">
+                  Student ID: {String(student.id).slice(0, 8)}   &nbsp; Father Name: {fatherOf(student) || "-"}
+                </span>
+              </div>
+            </div>
+            <div className="border-l border-slate-200 pl-6 text-sm">
+              <p className="flex items-center gap-3 py-1"><Building2 className="size-5 text-brand" /><span className="text-navy">Campus:</span><span className="text-brand">{campusLabel(student.campus)}</span></p>
+              <p className="flex items-center gap-3 py-1"><Phone className="size-5 text-brand" /><span className="text-navy">Contact:</span><span className="text-brand">{String(student.phone || "-")}</span></p>
+            </div>
+            <Link href="/students" className="flex items-center gap-2 rounded-lg border border-slate-300 bg-sky-50 px-5 py-3 text-xs text-brand">
+              <ArrowLeft className="size-4" /> Back to Students
+            </Link>
+          </section>
+
+          <section className="grid grid-cols-[3.1fr_1fr] gap-3">
+            {/* Left */}
+            <div className={card + " flex flex-col gap-3"}>
+              {/* tabs */}
+              <div className="flex items-center gap-3">
+                {[
+                  { k: "status", t: "Fee Status", icon: Calendar },
+                  { k: "history", t: "Payment History", icon: History },
+                  { k: "ledger", t: "Ledger", icon: BookOpen },
+                ].map((x) => (
+                  <button
+                    key={x.k}
+                    type="button"
+                    onClick={() => setTab(x.k as any)}
+                    className={"flex items-center gap-2 rounded-lg px-5 py-2.5 text-xs font-medium " + (tab === x.k ? "bg-brand text-white" : "text-brand hover:bg-blue-50")}
+                  >
+                    <x.icon className="size-4" /> {x.t}
+                  </button>
+                ))}
+              </div>
+
+              {/* summary cards */}
+              <div className="grid grid-cols-4 gap-3">
+                <div className="flex items-center gap-3 rounded-xl border border-emerald-200 bg-emerald-50 p-4">
+                  <CheckCircle2 className="size-10 shrink-0 text-emerald-500" />
+                  <div>
+                    <span className="text-xs text-brand">Total Paid</span>
+                    <b className="block text-xl text-brand">{show(money(totalPaid))}</b>
+                    <small className="text-[0.65rem] text-brand">({paidCount} installments)</small>
+                  </div>
+                </div>
+                <div className="flex items-center gap-3 rounded-xl border border-red-200 bg-red-50 p-4">
+                  <XCircle className="size-10 shrink-0 text-red-500" />
+                  <div>
+                    <span className="text-xs text-brand">Total Pending</span>
+                    <b className="block text-xl text-red-500">{show(money(totalPending))}</b>
+                    <small className="text-[0.65rem] text-brand">({pendingCount} installments)</small>
+                  </div>
+                </div>
+                <div className="flex items-center gap-3 rounded-xl border border-blue-200 bg-blue-50 p-4">
+                  <span className="grid size-10 shrink-0 place-items-center rounded-full bg-blue-500 text-white"><Database className="size-5" /></span>
+                  <div>
+                    <span className="text-xs text-brand">Total Installments</span>
+                    <b className="block text-xl text-brand">{studentFees.length}</b>
+                    <small className="text-[0.65rem] text-brand">(Paid: {paidCount}  |  Pending: {pendingCount})</small>
+                  </div>
+                </div>
+                <div className="flex items-center gap-3 rounded-xl border border-violet-200 bg-violet-50 p-4">
+                  <Building2 className="size-10 shrink-0 text-violet-600" />
+                  <div className="text-[0.7rem] text-violet-700">
+                    <span className="block text-xs">Campus-wise Payment</span>
+                    <span className="block">{mainCampus ? campusLabel(mainCampus.name) : campusLabel(student.campus)}</span>
+                    <span className="text-emerald-600">Paid: {mainCampus?.paid ?? 0}</span>  |  <span className="text-red-500">Pending: {mainCampus?.pending ?? 0}</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* tables */}
+              {tab === "status" && (
+                <div className="rounded-xl border border-slate-200 p-3">
+                  <h3 className="mb-2 flex items-center gap-2 text-base font-semibold text-navy">
+                    <Calendar className="size-5 text-brand" /> Fee Status by Month <span className="text-sm font-normal text-brand">({feeCampus || "All Campuses"})</span>
+                  </h3>
+                  <div className="max-h-[430px] overflow-y-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="sticky top-0 bg-blue-50">
+                        <tr>{["Month", "Fee Amount", "Payment Status", "Paid Amount", "Campus", "Payment Date", "Receipt No.", "Action"].map((h) => <th key={h} className="px-2 py-2 font-normal text-brand">{h}</th>)}</tr>
+                      </thead>
+                      <tbody>
+                        {rows.length === 0 && <tr><td colSpan={8} className="p-5 text-center text-muted">No fee records for this student yet.</td></tr>}
+                        {rows.map((r) => {
+                          const st = statusOf(r);
+                          return (
+                            <tr key={r.id} className="border-b border-slate-100">
+                              <td className="px-2 py-2 text-navy">{monthLabel(r)}</td>
+                              <td className="px-2 py-2 text-brand">{money(amountOf(r))}</td>
+                              <td className="px-2 py-2"><span className={"rounded-md px-3 py-1 " + statusPill(st)}>{st}</span></td>
+                              <td className="px-2 py-2 text-brand">{money(paidOf(r))}</td>
+                              <td className="px-2 py-2 text-brand">{campusLabel(r.campus || student.campus)}</td>
+                              <td className="px-2 py-2 text-brand">{r.paid_date ? fmtDate(String(r.paid_date)) : "-"}</td>
+                              <td className="px-2 py-2 text-brand">{r.receipt_no || "-"}</td>
+                              <td className="px-2 py-2">
+                                <button type="button" onClick={() => setView(r)} className="flex items-center gap-1 rounded-md bg-sky-100 px-3 py-1 text-brand">
+                                  <Eye className="size-3.5" /> View
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {tab === "history" && (
+                <div className="rounded-xl border border-slate-200 p-3">
+                  <h3 className="mb-2 flex items-center gap-2 text-base font-semibold text-navy"><History className="size-5 text-brand" /> Payment History</h3>
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-blue-50">
+                      <tr>{["Payment Date", "Fee", "Paid Amount", "Method", "Campus", "Receipt No.", "Action"].map((h) => <th key={h} className="px-2 py-2 font-normal text-brand">{h}</th>)}</tr>
+                    </thead>
+                    <tbody>
+                      {history.length === 0 && <tr><td colSpan={7} className="p-5 text-center text-muted">No payments yet.</td></tr>}
+                      {history.map((r) => (
+                        <tr key={r.id} className="border-b border-slate-100">
+                          <td className="px-2 py-2 text-navy">{r.paid_date ? fmtDate(String(r.paid_date)) : "-"}</td>
+                          <td className="px-2 py-2 text-brand">{r.fee_type || "Fee"} ({monthLabel(r)})</td>
+                          <td className="px-2 py-2 text-brand">{money(paidOf(r))}</td>
+                          <td className="px-2 py-2 text-brand">{r.method || "-"}</td>
+                          <td className="px-2 py-2 text-brand">{campusLabel(r.campus || student.campus)}</td>
+                          <td className="px-2 py-2 text-brand">{r.receipt_no || "-"}</td>
+                          <td className="px-2 py-2">
+                            <button type="button" onClick={() => printReceipt(r)} className="flex items-center gap-1 rounded-md bg-sky-100 px-3 py-1 text-brand">
+                              <Printer className="size-3.5" /> Receipt
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {tab === "ledger" && (
+                <div className="rounded-xl border border-slate-200 p-3">
+                  <h3 className="mb-2 flex items-center gap-2 text-base font-semibold text-navy"><BookOpen className="size-5 text-brand" /> Ledger</h3>
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-blue-50">
+                      <tr>{["Date", "Description", "Charged", "Paid", "Balance"].map((h) => <th key={h} className="px-2 py-2 font-normal text-brand">{h}</th>)}</tr>
+                    </thead>
+                    <tbody>
+                      {ledger.length === 0 && <tr><td colSpan={5} className="p-5 text-center text-muted">No records yet.</td></tr>}
+                      {ledger.map(({ r, balance }) => (
+                        <tr key={r.id} className="border-b border-slate-100">
+                          <td className="px-2 py-2 text-navy">{dateOf(r) ? fmtDate(dateOf(r)) : "-"}</td>
+                          <td className="px-2 py-2 text-brand">{r.fee_type || "Fee"} ({monthLabel(r)})</td>
+                          <td className="px-2 py-2 text-brand">{money(amountOf(r))}</td>
+                          <td className="px-2 py-2 text-emerald-600">{money(paidOf(r))}</td>
+                          <td className="px-2 py-2 font-medium text-navy">{money(balance)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            {/* Right */}
+            <div className="flex flex-col gap-3">
+              <div className={card}>
+                <h3 className="mb-3 flex items-center gap-2 text-base font-semibold text-navy"><Building2 className="size-5 text-brand" /> Campus-wise Fee Status</h3>
+                <div className="flex flex-col gap-3">
+                  {campusCards.length === 0 && <p className="text-xs text-muted">No fee records yet.</p>}
+                  {campusCards.map((c) => (
+                    <button
+                      key={c.name}
+                      type="button"
+                      onClick={() => setFeeCampus(sameText(feeCampus, c.name) ? "" : c.name)}
+                      className={"flex items-center gap-3 rounded-xl border p-3 text-left " + (sameText(feeCampus, c.name) ? "border-brand bg-blue-50" : "border-slate-200 bg-white")}
+                    >
+                      <span className="grid size-12 shrink-0 place-items-center rounded-lg bg-blue-50 text-brand"><Building2 className="size-6" /></span>
+                      <div className="flex-1 text-xs">
+                        <b className="block text-sm font-medium text-brand">{campusLabel(c.name)}</b>
+                        <span className="text-emerald-600">Paid: {c.paid}</span>  |  <span className="text-red-500">Pending: {c.pending}</span>
+                        <div className="mt-1.5 flex items-center gap-2">
+                          <div className="flex h-1.5 flex-1 overflow-hidden rounded-full bg-red-400">
+                            <div className="bg-emerald-500" style={{ width: c.percent + "%" }} />
+                          </div>
+                          <span className="text-[0.65rem] text-brand">{c.percent}%</span>
+                        </div>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className={card}>
+                <h3 className="mb-3 flex items-center gap-2 text-base font-semibold text-navy"><Zap className="size-5 text-brand" /> Quick Actions</h3>
+                <div className="flex flex-col gap-2.5">
+                  {quick.map((q) => (
+                    <button key={q.name} type="button" onClick={q.onClick} className="flex items-center gap-3 rounded-xl p-3 text-left hover:opacity-90" style={{ background: q.bg }}>
+                      <span className="grid size-11 shrink-0 place-items-center rounded-full text-white" style={{ background: q.ic }}><q.icon className="size-5" /></span>
+                      <div>
+                        <b className="block text-sm font-medium text-navy">{q.name}</b>
+                        <small className="text-[0.65rem] text-brand">{q.note}</small>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </section>
+        </>
+      )}
+
+      {/* View record */}
+      {view && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-black/40 p-4">
+          <div className="w-full max-w-md rounded-xl bg-white p-5 shadow-xl">
+            <div className="mb-3 flex items-center">
+              <h3 className="mr-auto text-base font-semibold text-navy">Fee Details</h3>
+              <button type="button" onClick={() => setView(null)} aria-label="Close"><X className="size-5 text-muted" /></button>
+            </div>
+            <div className="flex flex-col text-xs">
+              {[
+                ["Month", monthLabel(view)],
+                ["Fee Type", view.fee_type || "-"],
+                ["Fee Amount", money(amountOf(view))],
+                ["Paid Amount", money(paidOf(view))],
+                ["Pending", money(pendingOf(view))],
+                ["Status", statusOf(view)],
+                ["Campus", campusLabel(view.campus || student?.campus)],
+                ["Due Date", view.due_date ? fmtDate(String(view.due_date)) : "-"],
+                ["Payment Date", view.paid_date ? fmtDate(String(view.paid_date)) : "-"],
+                ["Method", view.method || "-"],
+                ["Receipt No.", view.receipt_no || "-"],
+              ].map(([k, v]) => (
+                <div key={k} className="flex justify-between gap-4 border-b border-slate-100 py-2 last:border-0">
+                  <span className="text-muted">{k}</span>
+                  <b className="text-right text-navy">{v}</b>
+                </div>
+              ))}
+            </div>
+            <div className="mt-4 flex justify-end gap-2">
+              <button type="button" onClick={() => setView(null)} className="rounded-lg border border-slate-300 px-4 py-1.5 text-xs text-navy">Close</button>
+              {paidOf(view) > 0 && (
+                <button type="button" onClick={() => printReceipt(view)} className="flex items-center gap-1 rounded-lg bg-brand px-4 py-1.5 text-xs text-white">
+                  <Printer className="size-3.5" /> Print Receipt
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </main>
+  );
+}

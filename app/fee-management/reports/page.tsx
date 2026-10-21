@@ -1,0 +1,475 @@
+"use client";
+/* eslint-disable @typescript-eslint/no-explicit-any */
+
+import { useState, useEffect } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import {
+  ArrowLeft,
+  FileText,
+  Building2,
+  GraduationCap,
+  Calendar,
+  Search,
+  Download,
+  FileSpreadsheet,
+  Wallet,
+  Users,
+  CalendarDays,
+  ClipboardList,
+  CreditCard,
+} from "lucide-react";
+import { campuses } from "@/components/campusData";
+import { supabase } from "@/components/supabaseClient";
+import { GRADES, normGrade } from "@/components/gradeData";
+
+const campusList = campuses.filter((c) => !/^\s*all\b/i.test(c.name));
+const card = "rounded-xl bg-white p-4 shadow-sm";
+const box = "flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-navy";
+const PAGE_SIZE = 10;
+
+const REPORT_TYPES = ["Fee Collection Report", "Pending Fees Report", "Class-wise Report", "Fee Type Report"];
+
+function toISO(d: Date) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+function parse(s: string) {
+  return new Date(s + "T12:00:00");
+}
+function addDays(s: string, n: number) {
+  const d = parse(s);
+  d.setDate(d.getDate() + n);
+  return toISO(d);
+}
+function daysBetween(a: string, b: string) {
+  return Math.round((parse(b).getTime() - parse(a).getTime()) / 86400000);
+}
+function sameText(a: unknown, b: unknown) {
+  return String(a ?? "").trim().toLowerCase() === String(b ?? "").trim().toLowerCase();
+}
+
+function money(n: number) {
+  return "Rs. " + Math.round(n).toLocaleString("en-US");
+}
+function esc(v: unknown) {
+  return String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+function change(cur: number, prev: number): number | null {
+  return prev ? ((cur - prev) / Math.abs(prev)) * 100 : null;
+}
+function statusClass(s: string) {
+  if (s === "Paid") return "bg-emerald-100 text-emerald-700";
+  if (s === "Partial") return "bg-sky-100 text-sky-700";
+  return "bg-red-100 text-red-600";
+}
+function pageList(total: number, current: number): (number | string)[] {
+  const set = new Set<number>([1, total, current - 1, current, current + 1]);
+  const nums = Array.from(set).filter((n) => n >= 1 && n <= total).sort((a, b) => a - b);
+  const out: (number | string)[] = [];
+  nums.forEach((n, i) => {
+    if (i > 0 && n - nums[i - 1] > 1) out.push("...");
+    out.push(n);
+  });
+  return out;
+}
+
+const amountOf = (r: any) => Number(r.amount || 0);
+const paidOf = (r: any) => Number(r.paid_amount || 0);
+const pendingOf = (r: any) => Math.max(0, amountOf(r) - paidOf(r));
+const isPaid = (r: any) =>
+  String(r.status || "").toLowerCase() === "paid" || (amountOf(r) > 0 && paidOf(r) >= amountOf(r));
+const recDay = (r: any) => String(r.due_date || r.paid_date || r.created_at || "").slice(0, 10);
+const recStatus = (r: any) => (isPaid(r) ? "Paid" : paidOf(r) > 0 ? "Partial" : "Pending");
+
+// One key per student: the student id if the fee record has one,
+// otherwise name + class + roll number (so two students with the same roll number in different classes stay separate)
+const studentKey = (r: any) =>
+  r.student_id
+    ? String(r.student_id)
+    : [r.student_name, normGrade(r.grade), r.roll_no].map((v) => String(v ?? "").trim().toLowerCase()).join("|") || String(r.id);
+
+interface Filters {
+  campus: string;
+  cls: string;
+  from: string;
+  to: string;
+  type: string;
+  status: string;
+}
+
+export default function FeeReports() {
+  const router = useRouter();
+  const today = new Date();
+  const first = toISO(new Date(today.getFullYear(), today.getMonth(), 1));
+  const last = toISO(new Date(today.getFullYear(), today.getMonth() + 1, 0));
+  const initial: Filters = { campus: "", cls: "", from: first, to: last, type: REPORT_TYPES[0], status: "" };
+
+  const [fees, setFees] = useState<any[]>([]);
+  const [students, setStudents] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [draft, setDraft] = useState<Filters>(initial);
+  const [applied, setApplied] = useState<Filters>(initial);
+  const [page, setPage] = useState(1);
+
+  useEffect(() => {
+    async function load() {
+      const [f, s] = await Promise.all([supabase.from("student_fees").select("*"), supabase.from("students").select("*")]);
+      if (f.error) console.log(f.error);
+      setFees(f.data || []);
+      setStudents(s.data || []);
+      setLoading(false);
+    }
+    load();
+  }, []);
+
+  function generate() {
+    if (draft.from > draft.to) return alert("The start date must be before the end date.");
+    setApplied(draft);
+    setPage(1);
+  }
+
+  // ---------- Filtering ----------
+  function matches(r: any, f: Filters, from: string, to: string) {
+    const d = recDay(r);
+    return (
+      (!f.campus || sameText(r.campus, f.campus)) &&
+      (!f.cls || normGrade(r.grade) === f.cls) &&
+      (f.type !== "Pending Fees Report" || pendingOf(r) > 0) &&
+      (!f.status || recStatus(r) === f.status) &&
+      (!d || (d >= from && d <= to))
+    );
+  }
+
+  const rows = fees.filter((r) => matches(r, applied, applied.from, applied.to));
+
+  const len = Math.max(1, daysBetween(applied.from, applied.to) + 1);
+  const prevTo = addDays(applied.from, -1);
+  const prevFrom = addDays(prevTo, -(len - 1));
+  const prevRows = fees.filter((r) => matches(r, applied, prevFrom, prevTo));
+
+  const stats = (list: any[]) => ({
+    collected: list.reduce((s, r) => s + paidOf(r), 0),
+    pending: list.reduce((s, r) => s + pendingOf(r), 0),
+    students: new Set(list.map(studentKey)).size,
+    installments: list.length,
+    paid: list.filter(isPaid).length,
+  });
+  const cur = stats(rows);
+  const prev = stats(prevRows);
+
+  function findSection(r: any) {
+    const st =
+      students.find((s) => r.student_id && String(s.id) === String(r.student_id)) ||
+      students.find((s) => r.student_name && sameText(s.name ?? s.full_name ?? s.student_name, r.student_name));
+    return String(st?.section ?? "").trim();
+  }
+
+  // ---------- Preview table ----------
+  interface Line {
+    key: string;
+    label: string;
+    cls: string;
+    total: number;
+    paid: number;
+    pending: number;
+    status: string;
+  }
+  let lines: Line[] = [];
+  let labelHead = "Student Name";
+  let classHead = "Class";
+
+  if (applied.type === "Class-wise Report" || applied.type === "Fee Type Report") {
+    const byClass = applied.type === "Class-wise Report";
+    labelHead = byClass ? "Class" : "Fee Type";
+    classHead = "Records";
+    const map = new Map<string, { total: number; paid: number; count: number }>();
+    rows.forEach((r) => {
+      const k = byClass ? (normGrade(r.grade) || "No class") : String(r.fee_type || "Other");
+      const c = map.get(k) || { total: 0, paid: 0, count: 0 };
+      c.total += amountOf(r);
+      c.paid += paidOf(r);
+      c.count += 1;
+      map.set(k, c);
+    });
+    lines = Array.from(map.entries())
+      .sort((a, b) => {
+        const ia = GRADES.indexOf(a[0]);
+        const ib = GRADES.indexOf(b[0]);
+        return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib) || a[0].localeCompare(b[0]);
+      })
+      .map(([k, c]) => {
+        const pending = Math.max(0, c.total - c.paid);
+        return {
+          key: k,
+          label: k,
+          cls: String(c.count),
+          total: c.total,
+          paid: c.paid,
+          pending,
+          status: pending === 0 && c.total > 0 ? "Paid" : c.paid > 0 ? "Partial" : "Pending",
+        };
+      });
+  } else {
+    // One row per student: all fee records of the same student are added together
+    const map = new Map<string, { first: any; total: number; paid: number; pending: number }>();
+    rows.forEach((r) => {
+      const k = studentKey(r);
+      const c = map.get(k) || { first: r, total: 0, paid: 0, pending: 0 };
+      c.total += amountOf(r);
+      c.paid += paidOf(r);
+      c.pending += pendingOf(r);
+      map.set(k, c);
+    });
+    lines = Array.from(map.entries())
+      .map(([k, c]) => {
+        const g = normGrade(c.first.grade);
+        const sec = findSection(c.first);
+        return {
+          key: k,
+          label: String(c.first.student_name || "-"),
+          cls: g ? `${g}${sec ? " - " + sec : ""}` : "-",
+          total: c.total,
+          paid: c.paid,
+          pending: c.pending,
+          status: c.pending === 0 && c.total > 0 ? "Paid" : c.paid > 0 ? "Partial" : "Pending",
+        };
+      })
+      .sort((a, b) => a.label.localeCompare(b.label));
+  }
+
+  const totalPages = Math.max(1, Math.ceil(lines.length / PAGE_SIZE));
+  const currentPage = Math.min(page, totalPages);
+  const pageLines = lines.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
+
+  // ---------- Downloads ----------
+  function downloadCSV() {
+    if (lines.length === 0) return alert("There is nothing to download.");
+    const q = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+    const header = ["#", labelHead, classHead, "Total Fee", "Paid Amount", "Pending Amount", "Status"];
+    const body = lines.map((l, i) => [i + 1, l.label, l.cls, l.total, l.paid, l.pending, l.status].map(q).join(","));
+    const blob = new Blob([[header.map(q).join(","), ...body].join("\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `fee_report_${applied.from}_to_${applied.to}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  function downloadPDF() {
+    if (lines.length === 0) return alert("There is nothing to download.");
+    const w = window.open("", "_blank");
+    if (!w) return alert("Please allow pop-ups to download the PDF.");
+    w.document.write(`<html><head><title>Fee Report</title><style>
+      body{font-family:Arial,sans-serif;padding:24px}
+      h1{text-align:center;color:#0b3fa8;margin:0}h3{text-align:center;margin:4px 0 4px}
+      p{text-align:center;font-size:12px;color:#555;margin:2px 0}
+      .s{display:flex;gap:12px;margin:14px 0}.s div{flex:1;border:1px solid #bbb;border-radius:6px;padding:8px;font-size:12px}
+      .s b{display:block;font-size:15px;margin-top:3px}
+      table{width:100%;border-collapse:collapse;font-size:12px}
+      th,td{border:1px solid #999;padding:6px;text-align:left}th{background:#e8f0ff}
+    </style></head><body>
+      <h1>Muslim Model High School Pattoki</h1><h3>${esc(applied.type)}</h3>
+      <p>${esc(applied.campus || "All Campuses")} | ${esc(applied.cls || "All Classes")}| ${esc(applied.from)} to ${esc(applied.to)} | ${esc(applied.status || "All Status")}</p>
+      <div class="s"><div>Total Collected<b>${money(cur.collected)}</b></div><div>Total Pending<b>${money(cur.pending)}</b></div>
+      <div>Total Students<b>${cur.students}</b></div><div>Installments<b>${cur.installments} (Paid ${cur.paid}, Pending ${cur.installments - cur.paid})</b></div></div>
+      <table><tr><th>#</th><th>${labelHead}</th><th>${classHead}</th><th>Total Fee</th><th>Paid</th><th>Pending</th><th>Status</th></tr>
+      ${lines.map((l, i) => `<tr><td>${i + 1}</td><td>${esc(l.label)}</td><td>${esc(l.cls)}</td><td>${money(l.total)}</td><td>${money(l.paid)}</td><td>${money(l.pending)}</td><td>${l.status}</td></tr>`).join("")}
+      </table></body></html>`);
+    w.document.close();
+    w.focus();
+    setTimeout(() => w.print(), 300);
+  }
+
+  const show = (t: string) => (loading ? "-" : t);
+
+  function Change({ value }: { value: number | null }) {
+    if (value === null) return <span className="text-[0.7rem] text-muted">No previous period data</span>;
+    return (
+      <span className="text-[0.7rem]">
+        <span className={"font-semibold " + (value >= 0 ? "text-emerald-600" : "text-red-500")}>
+          {value >= 0 ? "↑ +" : "↓ -"}{Math.abs(value).toFixed(0)}%
+        </span>{" "}
+        <span className="text-muted">vs. last period</span>
+      </span>
+    );
+  }
+
+  const summary = [
+    { title: "Total Collected", value: money(cur.collected), icon: Wallet, color: "text-brand", ch: change(cur.collected, prev.collected), valueClass: "text-navy" },
+    { title: "Total Pending", value: money(cur.pending), icon: FileText, color: "text-brand", ch: change(cur.pending, prev.pending), valueClass: "text-red-500" },
+    { title: "Total Students", value: cur.students.toLocaleString(), icon: Users, color: "text-brand", ch: change(cur.students, prev.students), valueClass: "text-navy" },
+    { title: "Total Installments", value: String(cur.installments), icon: CalendarDays, color: "text-brand", ch: null, valueClass: "text-navy", sub: `(Paid: ${cur.paid}  |  Pending: ${cur.installments - cur.paid})` },
+  ];
+
+  return (
+    <main className="flex flex-col gap-4 p-5">
+      {/* Header */}
+      <section className="flex items-center justify-between gap-3">
+        <div className="flex items-center gap-4">
+          <div className="grid size-14 shrink-0 place-items-center rounded-xl bg-blue-50 text-brand">
+            <FileText className="size-8" />
+          </div>
+          <div>
+            <h1 className="text-3xl font-bold text-navy">Fee Reports</h1>
+            <p className="text-sm text-brand">View and download fee-related reports.</p>
+          </div>
+        </div>
+        <Link href="/fee-management" className="flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm text-navy shadow-sm">
+          <ArrowLeft className="size-4" /> Back to Fee Management
+        </Link>
+      </section>
+
+      {/* Filters */}
+      <section className={card}>
+        <div className="grid grid-cols-[1fr_1fr_1.3fr] gap-4">
+          <div>
+            <label className="mb-1 block text-xs font-medium text-navy">Campus</label>
+            <div className={box}>
+              <Building2 className="size-4 text-brand" />
+              <select className="w-full bg-transparent outline-none" value={draft.campus} onChange={(e) => setDraft({ ...draft, campus: e.target.value })}>
+                <option value="">All Campuses</option>
+                {campusList.map((c) => <option key={c.name} value={c.name}>{c.name}</option>)}
+              </select>
+            </div>
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-medium text-navy">Class</label>
+            <div className={box}>
+              <GraduationCap className="size-4 text-brand" />
+              <select className="w-full bg-transparent outline-none" value={draft.cls} onChange={(e) => setDraft({ ...draft, cls: e.target.value })}>
+                <option value="">All Classes</option>
+                {GRADES.map((g) => <option key={g} value={g}>{g}</option>)}
+              </select>
+            </div>
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-medium text-navy">Date Range</label>
+            <div className={box}>
+              <Calendar className="size-4 text-brand" />
+              <input type="date" className="w-full bg-transparent text-xs outline-none" value={draft.from} max={draft.to} onChange={(e) => e.target.value && setDraft({ ...draft, from: e.target.value })} />
+              <span>-</span>
+              <input type="date" className="w-full bg-transparent text-xs outline-none" value={draft.to} min={draft.from} onChange={(e) => e.target.value && setDraft({ ...draft, to: e.target.value })} />
+            </div>
+          </div>
+        </div>
+
+        <div className="mt-4 grid grid-cols-[1.3fr_1.1fr_auto] items-end gap-4">
+          <div>
+            <label className="mb-1 block text-xs font-medium text-navy">Report Type</label>
+            <div className={box}>
+              <ClipboardList className="size-4 text-brand" />
+              <select className="w-full bg-transparent outline-none" value={draft.type} onChange={(e) => setDraft({ ...draft, type: e.target.value })}>
+                {REPORT_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
+              </select>
+            </div>
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-medium text-navy">Payment Status</label>
+            <div className={box}>
+              <CreditCard className="size-4 text-brand" />
+              <select className="w-full bg-transparent outline-none" value={draft.status} onChange={(e) => setDraft({ ...draft, status: e.target.value })}>
+                <option value="">All Status</option>
+                <option value="Paid">Paid</option>
+                <option value="Partial">Partial</option>
+                <option value="Pending">Pending</option>
+              </select>
+            </div>
+          </div>
+          <button type="button" onClick={generate} className="flex items-center justify-center gap-2 rounded-lg bg-brand px-8 py-3 text-sm font-medium text-white hover:opacity-90">
+            <Search className="size-4" /> Generate Report
+          </button>
+        </div>
+      </section>
+
+      {/* Report summary */}
+      <section className={card}>
+        <h3 className="mb-3 text-lg font-semibold text-navy">Report Summary</h3>
+        <div className="grid grid-cols-4 gap-4">
+          {summary.map((s) => (
+            <div key={s.title} className="rounded-xl border border-slate-200 p-4">
+              <s.icon className={"size-7 " + s.color} />
+              <div className="mt-2 text-sm text-navy">{s.title}</div>
+              <div className={"text-2xl font-bold " + s.valueClass}>{show(s.value)}</div>
+              {s.sub ? <span className="text-[0.7rem] text-muted">{s.sub}</span> : <Change value={s.ch} />}
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {/* Report preview */}
+      <section className={card}>
+        <div className="mb-3 flex items-center gap-3">
+          <h3 className="mr-auto text-lg font-semibold text-navy">
+            Report Preview <span className="text-xs font-normal text-muted">({applied.type}, {lines.length} rows)</span>
+          </h3>
+          <button type="button" onClick={downloadCSV} className="flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs text-navy">
+            <FileSpreadsheet className="size-4 text-emerald-600" /> Download CSV
+          </button>
+          <button type="button" onClick={downloadPDF} className="flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs text-brand">
+            <Download className="size-4" /> Download PDF
+          </button>
+        </div>
+
+        <table className="w-full text-left text-sm">
+          <thead className="bg-blue-50">
+            <tr>
+              {["#", labelHead, classHead, "Total Fee", "Paid Amount", "Pending Amount", "Status"].map((h) => (
+                <th key={h} className="px-3 py-2 text-xs font-medium text-brand">{h}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {loading && <tr><td colSpan={7} className="p-5 text-center text-muted">Loading...</td></tr>}
+            {!loading && pageLines.length === 0 && (
+              <tr><td colSpan={7} className="p-5 text-center text-muted">No fee records found for these options. Records are matched by their due date.</td></tr>
+            )}
+            {pageLines.map((l, i) => (
+              <tr key={l.key + i} className="border-b border-slate-100">
+                <td className="px-3 py-2.5 text-navy">{(currentPage - 1) * PAGE_SIZE + i + 1}</td>
+                <td className="px-3 py-2.5 text-navy">{l.label}</td>
+                <td className="px-3 py-2.5 text-navy">{l.cls}</td>
+                <td className="px-3 py-2.5 text-navy">{money(l.total)}</td>
+                <td className="px-3 py-2.5 text-navy">{money(l.paid)}</td>
+                <td className="px-3 py-2.5 text-navy">{money(l.pending)}</td>
+                <td className="px-3 py-2.5">
+                  <span className={"rounded-full px-4 py-1 text-xs font-medium " + statusClass(l.status)}>{l.status}</span>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+
+        <div className="mt-3 flex items-center justify-between text-xs text-muted">
+          <span>
+            Showing {lines.length === 0 ? 0 : (currentPage - 1) * PAGE_SIZE + 1} - {Math.min(currentPage * PAGE_SIZE, lines.length)} of {lines.length} rows
+          </span>
+          <div className="flex items-center gap-1">
+            <button type="button" disabled={currentPage === 1} onClick={() => setPage(currentPage - 1)} className="rounded-lg border border-slate-300 px-2.5 py-1 disabled:opacity-40">‹</button>
+            {pageList(totalPages, currentPage).map((p, i) =>
+              p === "..." ? (
+                <span key={"d" + i} className="px-1">...</span>
+              ) : (
+                <button
+                  key={p}
+                  type="button"
+                  onClick={() => setPage(p as number)}
+                  className={"rounded-lg border px-2.5 py-1 " + (p === currentPage ? "border-brand bg-brand text-white" : "border-slate-300 text-navy")}
+                >
+                  {p}
+                </button>
+              )
+            )}
+            <button type="button" disabled={currentPage === totalPages} onClick={() => setPage(currentPage + 1)} className="rounded-lg border border-slate-300 px-2.5 py-1 disabled:opacity-40">›</button>
+          </div>
+        </div>
+      </section>
+
+      <div className="flex justify-end">
+        <button type="button" onClick={() => router.push("/fee-management")} className="rounded-lg border border-slate-300 bg-sky-50 px-8 py-2.5 text-sm text-navy">
+          Cancel
+        </button>
+      </div>
+    </main>
+  );
+}

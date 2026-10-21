@@ -1,0 +1,911 @@
+"use client";
+/* eslint-disable @typescript-eslint/no-explicit-any */
+
+import { useState, useEffect, ReactNode } from "react";
+import { Bell, Search, Wallet, Calendar, Upload, Plus, Eye, MoreVertical, ChevronLeft, ChevronRight, X, ArrowLeft } from "lucide-react";
+import Link from "next/link";
+import { campuses } from "@/components/campusData";
+import { supabase } from "@/components/supabaseClient";
+
+const field = "w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm outline-none focus:border-blue-500";
+const campusList = campuses.filter((c) => c.name !== "All Campuses");
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const STATUSES = ["Paid", "Pending"];
+const thisYear = new Date().getFullYear();
+const YEARS = [thisYear - 2, thisYear - 1, thisYear, thisYear + 1];
+const PAY_DAYS = 26; // per day salary = basic / PAY_DAYS
+
+const norm = (v: unknown) => String(v ?? "").trim().toLowerCase();
+const num = (v: unknown) => Number(v) || 0;
+const money = (n: unknown) => num(n).toLocaleString();
+const nameOf = (t: any) => String(t.name ?? t.full_name ?? t.teacher_name ?? "");
+const empOf = (t: any) => String(t.employee_id ?? t.emp_id ?? t.teacher_id ?? "");
+
+const salaryOf = (t: any) => num(t.salary ?? t.monthly_salary);
+
+// Is mahine ke sab teachers ke Absent din (unique dates). Key: naam|employee id
+async function getAbsentMap(monthIdx: number, year: number): Promise<Map<string, number>> {
+  const mm = String(monthIdx + 1).padStart(2, "0");
+  const from = `${year}-${mm}-01`;
+  const to = `${year}-${mm}-${String(new Date(year, monthIdx + 1, 0).getDate()).padStart(2, "0")}`;
+  const all: any[] = [];
+  for (let i = 0; i < 20; i++) {
+    const { data, error } = await supabase
+      .from("attendance")
+      .select("date, person_name, roll_no")
+      .eq("person_type", "teacher")
+      .eq("status", "Absent")
+      .gte("date", from)
+      .lte("date", to)
+      .order("id", { ascending: true })
+      .range(i * 1000, i * 1000 + 999);
+    if (error) throw new Error(error.message);
+    all.push(...(data || []));
+    if (!data || data.length < 1000) break;
+  }
+  const sets = new Map<string, Set<string>>();
+  all.forEach((r) => {
+    const k = norm(r.person_name) + "|" + norm(r.roll_no);
+    if (!sets.has(k)) sets.set(k, new Set());
+    sets.get(k)!.add(String(r.date));
+  });
+  return new Map(Array.from(sets, ([k, s]) => [k, s.size] as [string, number]));
+}
+
+// Advance ki agli kat'ti: monthly kat'ti, lekin baaki balance aur doosre Pending records ke hisse se zyada nahi
+function advanceDueFor(tid: number, recs: any[], advs: any[]) {
+  const active = advs.filter((a) => Number(a.teacher_id) === tid && a.status === "Active");
+  const balance = active.reduce((s, a) => s + num(a.amount) - num(a.amount_recovered), 0);
+  const monthly = active.reduce((s, a) => s + Math.min(num(a.monthly_deduction), num(a.amount) - num(a.amount_recovered)), 0);
+  const committed = recs
+    .filter((r) => Number(r.teacher_id_ref) === tid && r.status === "Pending")
+    .reduce((s, r) => s + num(r.advance_deduction), 0);
+  return Math.max(0, Math.min(monthly, balance - committed));
+}
+
+// 1) Is mahine ke missing records banao  2) Sab Pending records ka absent dobara hisaab
+async function autoGenerateAndSync(recs: any[], teachers: any[], advs: any[]) {
+  let changed = false;
+  let skipped = 0;
+  const now = new Date();
+  const curMonth = MONTHS[now.getMonth()];
+  const curYear = now.getFullYear();
+
+  const have = new Set(
+    recs.filter((r) => r.month === curMonth && Number(r.year) === curYear).map((r) => String(r.teacher_id_ref))
+  );
+  const toCreate: any[] = [];
+  for (const t of teachers) {
+    if (have.has(String(t.id))) continue;
+    const basic = salaryOf(t);
+    if (!basic) { skipped++; continue; }
+    const adv = advanceDueFor(Number(t.id), recs, advs);
+    toCreate.push({
+      teacher_id_ref: String(t.id),
+      teacher_name: nameOf(t),
+      employee_id: empOf(t),
+      designation: t.designation ?? "",
+      subject: t.subject ?? t.subjects ?? "",
+      campus: t.campus ?? "",
+      month: curMonth,
+      year: curYear,
+      basic_salary: basic,
+      allowances: 0,
+      deductions: 0,
+      advance_deduction: adv,
+      absent_days: 0,
+      absent_deduction: 0,
+      net_salary: basic - adv,
+      status: "Pending",
+    });
+  }
+  if (toCreate.length) {
+    const { error } = await supabase
+      .from("salary_records")
+      .upsert(toCreate, { onConflict: "teacher_id_ref,month,year", ignoreDuplicates: true });
+    if (error) throw new Error(error.message);
+    changed = true;
+  }
+
+  let list = recs.filter((r) => r.status === "Pending");
+  if (toCreate.length) {
+    const { data } = await supabase.from("salary_records").select("*").eq("status", "Pending");
+    list = data || list;
+  }
+
+  const groups = new Map<string, any[]>();
+  list.forEach((r) => {
+    const k = r.month + "|" + r.year;
+    groups.set(k, [...(groups.get(k) || []), r]);
+  });
+  for (const [k, items] of groups) {
+    const [m, y] = k.split("|");
+    const mi = MONTHS.indexOf(m);
+    if (mi < 0) continue;
+    const absMap = await getAbsentMap(mi, Number(y));
+    await Promise.all(
+      items.map(async (r) => {
+        const days = absMap.get(norm(r.teacher_name) + "|" + norm(r.employee_id)) || 0;
+        const basic = num(r.basic_salary);
+        const ded = Math.min(basic, Math.round(days * (basic / PAY_DAYS)));
+        if (days === num(r.absent_days) && ded === num(r.absent_deduction)) return;
+        const netSalary = basic + num(r.allowances) - num(r.deductions) - num(r.advance_deduction) - ded;
+        const { error } = await supabase
+          .from("salary_records")
+          .update({ absent_days: days, absent_deduction: ded, net_salary: netSalary })
+          .eq("id", r.id);
+        if (error) throw new Error(error.message);
+        changed = true;
+      })
+    );
+  }
+  return { changed, skipped };
+}
+
+// Is teacher ke us mahine ke Absent din (unique dates)
+async function getAbsentDays(t: any, monthIdx: number, year: number): Promise<number> {
+  const mm = String(monthIdx + 1).padStart(2, "0");
+  const from = `${year}-${mm}-01`;
+  const to = `${year}-${mm}-${String(new Date(year, monthIdx + 1, 0).getDate()).padStart(2, "0")}`;
+  const { data, error } = await supabase
+    .from("attendance")
+    .select("date, person_name, roll_no")
+    .eq("person_type", "teacher")
+    .eq("person_name", nameOf(t))
+    .eq("status", "Absent")
+    .gte("date", from)
+    .lte("date", to);
+  if (error) throw new Error(error.message);
+  const mine = (data ?? []).filter((r: any) => norm(r.roll_no) === norm(empOf(t)));
+  return new Set(mine.map((r: any) => String(r.date))).size;
+}
+
+/* ---------------- Advance helper functions (isi file mein) ---------------- */
+
+// Naya advance dena: monthly kat'ti khud nikalti hai
+async function giveAdvance(input: { teacherId: number; amount: number; recoveryMonths: number; reason?: string }) {
+  const monthly = Math.ceil(input.amount / input.recoveryMonths);
+  const { error } = await supabase.from("teacher_advances").insert({
+    teacher_id: input.teacherId,
+    amount: input.amount,
+    recovery_months: input.recoveryMonths,
+    monthly_deduction: monthly,
+    reason: input.reason || null,
+  });
+  if (error) throw new Error(error.message);
+}
+
+// Is teacher ki agli salary se kitna katna hai
+async function getAdvanceDeduction(teacherId: number): Promise<number> {
+  const { data, error } = await supabase
+    .from("teacher_advances")
+    .select("amount, amount_recovered, monthly_deduction")
+    .eq("teacher_id", teacherId)
+    .eq("status", "Active");
+  if (error) throw new Error(error.message);
+  return (data ?? []).reduce(
+    (sum: number, a: any) => sum + Math.min(num(a.monthly_deduction), num(a.amount) - num(a.amount_recovered)),
+    0
+  );
+}
+
+// Salary Paid hone par: kat'ti advances mein jodo (purani pehle)
+async function applyRecovery(teacherId: number, total: number) {
+  if (total <= 0) return;
+  const { data, error } = await supabase
+    .from("teacher_advances")
+    .select("id, amount, amount_recovered")
+    .eq("teacher_id", teacherId)
+    .eq("status", "Active")
+    .order("advance_date", { ascending: true });
+  if (error) throw new Error(error.message);
+
+  let left = total;
+  for (const a of data ?? []) {
+    if (left <= 0) break;
+    const take = Math.min(left, num(a.amount) - num(a.amount_recovered));
+    const recovered = num(a.amount_recovered) + take;
+    await supabase
+      .from("teacher_advances")
+      .update({ amount_recovered: recovered, status: recovered >= num(a.amount) ? "Cleared" : "Active" })
+      .eq("id", a.id);
+    left -= take;
+  }
+}
+
+// Salary wapas Pending / delete hone par: kat'ti ulat do (nayi advance se pehle)
+async function reverseRecovery(teacherId: number, total: number) {
+  if (total <= 0) return;
+  const { data, error } = await supabase
+    .from("teacher_advances")
+    .select("id, amount_recovered")
+    .eq("teacher_id", teacherId)
+    .gt("amount_recovered", 0)
+    .order("advance_date", { ascending: false });
+  if (error) throw new Error(error.message);
+
+  let left = total;
+  for (const a of data ?? []) {
+    if (left <= 0) break;
+    const give = Math.min(left, num(a.amount_recovered));
+    await supabase
+      .from("teacher_advances")
+      .update({ amount_recovered: num(a.amount_recovered) - give, status: "Active" })
+      .eq("id", a.id);
+    left -= give;
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+
+function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+  return (
+    <div className="fixed inset-0 z-50 grid place-items-center bg-black/40 p-4">
+      <div className="max-h-[85vh] w-full max-w-lg overflow-y-auto rounded-xl bg-white p-5 shadow-xl">
+        <div className="mb-4 flex items-center">
+          <h3 className="mr-auto text-lg font-bold text-navy">{title}</h3>
+          <button type="button" onClick={onClose} aria-label="Close"><X className="size-5 text-muted" /></button>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+const emptyForm = { teacherId: "", month: MONTHS[new Date().getMonth()], year: String(thisYear), basic: "", allowances: "", deductions: "", status: "Pending" };
+const emptyAdv = { teacherId: "", amount: "", months: "1", reason: "" };
+
+export default function TeacherSalaryRecord() {
+  const [records, setRecords] = useState<any[]>([]);
+  const [teachers, setTeachers] = useState<any[]>([]);
+  const [advances, setAdvances] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  // filter bar: draft values, "Get Record" dabane par apply hoti hain
+  const [dTeacher, setDTeacher] = useState("");
+  const [dMonth, setDMonth] = useState("");
+  const [dYear, setDYear] = useState(String(thisYear));
+  const [dCampus, setDCampus] = useState("");
+  const [applied, setApplied] = useState({ teacher: "", month: "", year: String(thisYear), campus: "" });
+
+  const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
+  const [perPage, setPerPage] = useState(10);
+  const [menuId, setMenuId] = useState<string | null>(null);
+  const [menuPos, setMenuPos] = useState<{ top: number; left: number }>({ top: 0, left: 0 });
+  const [adminMsg, setAdminMsg] = useState(false);
+  const [viewing, setViewing] = useState<any | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [form, setForm] = useState(emptyForm);
+  const [busy, setBusy] = useState(false);
+
+  // advance states
+  const [advDed, setAdvDed] = useState(0); // Add Salary form mein auto-filled advance kat'ti
+  const [absentDays, setAbsentDays] = useState(0);
+const [absentDed, setAbsentDed] = useState(0);
+  const [showAdvance, setShowAdvance] = useState(false); // Give Advance modal
+  const [advForm, setAdvForm] = useState(emptyAdv);
+  const [advBusy, setAdvBusy] = useState(false);
+  const [advError, setAdvError] = useState("");
+  const [advTeacher, setAdvTeacher] = useState<any | null>(null); // Advance details modal
+
+  const [genSkipped, setGenSkipped] = useState(0);
+const [editing, setEditing] = useState<any | null>(null);
+const [editForm, setEditForm] = useState({ allowances: "", deductions: "", advance: "" });
+
+ async function loadData() {
+  setLoading(true);
+  const [r, t, a] = await Promise.all([
+    supabase.from("salary_records").select("*").order("created_at", { ascending: false }),
+    supabase.from("teachers").select("*"),
+    supabase.from("teacher_advances").select("*").order("advance_date", { ascending: false }),
+  ]);
+  if (r.error) console.log(r.error);
+  if (t.error) console.log(t.error);
+  if (a.error) console.log(a.error);
+  let recs: any[] = r.data || [];
+  const tch: any[] = t.data || [];
+  const advs: any[] = a.data || [];
+  try {
+    const res = await autoGenerateAndSync(recs, tch, advs);
+    setGenSkipped(res.skipped);
+    if (res.changed) {
+      const again = await supabase.from("salary_records").select("*").order("created_at", { ascending: false });
+      if (again.data) recs = again.data;
+    }
+  } catch (e) {
+    console.log(e);
+  }
+  setRecords(recs);
+  setTeachers(tch);
+  setAdvances(advs);
+  setLoading(false);
+}
+  useEffect(() => { loadData(); }, []);
+
+  function getRecord() {
+    setApplied({ teacher: dTeacher, month: dMonth, year: dYear, campus: dCampus });
+    setPage(1);
+  }
+
+  const q = norm(search);
+  const filtered = records.filter(
+    (r) =>
+      (!applied.teacher || String(r.teacher_id_ref) === applied.teacher) &&
+      (!applied.month || r.month === applied.month) &&
+      (!applied.year || String(r.year) === applied.year) &&
+      (!applied.campus || norm(r.campus) === norm(applied.campus)) &&
+      (!q || [r.teacher_name, r.employee_id, r.subject].some((v) => norm(v).includes(q)))
+  );
+  const totalPages = Math.max(1, Math.ceil(filtered.length / perPage));
+  const safePage = Math.min(page, totalPages);
+  const startIdx = (safePage - 1) * perPage;
+  const pageRows = filtered.slice(startIdx, startIdx + perPage);
+  const firstPage = Math.max(1, Math.min(safePage - 2, totalPages - 4));
+const pageNumbers: number[] = [];
+for (let p = firstPage; p <= Math.min(totalPages, firstPage + 4); p++) pageNumbers.push(p);
+
+  // Net = Basic + Allowances - Deductions - Advance
+const net = (r: any) => num(r.basic_salary) + num(r.allowances) - num(r.deductions) - num(r.advance_deduction) - num(r.absent_deduction);
+const formNet = num(form.basic) + num(form.allowances) - num(form.deductions) - advDed - absentDed;
+
+// Absent kat'ti ka auto hisaab
+const perDay = num(form.basic) / PAY_DAYS;
+const autoAbsent = Math.min(num(form.basic), Math.round(absentDays * perDay));
+
+useEffect(() => {
+  if (!adding || !form.teacherId) { setAbsentDays(0); return; }
+  const t = teachers.find((x) => String(x.id) === form.teacherId);
+  if (!t) return;
+  let cancelled = false;
+  getAbsentDays(t, MONTHS.indexOf(form.month), Number(form.year))
+    .then((d) => { if (!cancelled) setAbsentDays(d); })
+    .catch(() => { if (!cancelled) setAbsentDays(0); });
+  return () => { cancelled = true; };
+}, [adding, form.teacherId, form.month, form.year, teachers]);
+
+useEffect(() => { setAbsentDed(autoAbsent); }, [autoAbsent]);
+
+  async function pickTeacher(id: string) {
+    const t = teachers.find((x) => String(x.id) === id);
+    setForm((f) => ({ ...f, teacherId: id, basic: t?.salary ? String(t.salary) : f.basic }));
+    try {
+      setAdvDed(id ? await getAdvanceDeduction(Number(id)) : 0);
+    } catch {
+      setAdvDed(0);
+    }
+  }
+
+  async function saveRecord() {
+    const t = teachers.find((x) => String(x.id) === form.teacherId);
+    if (!t) return alert("Teacher select karein.");
+    if (!num(form.basic)) return alert("Basic salary likhein.");
+    const dup = records.find((r) => String(r.teacher_id_ref) === form.teacherId && r.month === form.month && String(r.year) === form.year);
+    if (dup) return alert("Is teacher ka is mahine ka salary record pehle se maujood hai.");
+    if (formNet < 0) return alert("Net salary minus mein ja rahi hai. Kat'tiyan check karein.");
+    setBusy(true);
+    const { error } = await supabase.from("salary_records").insert({
+      teacher_id_ref: String(t.id),
+      teacher_name: nameOf(t),
+      employee_id: empOf(t),
+      designation: t.designation ?? "",
+      subject: t.subject ?? t.subjects ?? "",
+      campus: t.campus ?? "",
+      month: form.month,
+      year: Number(form.year),
+      basic_salary: num(form.basic),
+      allowances: num(form.allowances),
+      deductions: num(form.deductions),
+      advance_deduction: advDed,
+      absent_days: absentDays,
+absent_deduction: absentDed,
+      net_salary: formNet,
+      status: form.status,
+    });
+    if (error) {
+      setBusy(false);
+      return alert("Save nahi hua: " + error.message);
+    }
+    // Agar record seedha Paid save hua to recovery bhi foran lagao
+    if (form.status === "Paid" && advDed > 0) {
+      try {
+        await applyRecovery(Number(t.id), advDed);
+      } catch (e) {
+        alert("Record save hua lekin advance update nahi hua: " + (e instanceof Error ? e.message : ""));
+      }
+    }
+    setBusy(false);
+  setAdding(false);
+setForm(emptyForm);
+setAdvDed(0);
+setAbsentDays(0);
+setAbsentDed(0);
+    loadData();
+  }
+
+  async function setStatus(r: any, status: string) {
+    setMenuId(null);
+    const { error } = await supabase.from("salary_records").update({ status }).eq("id", r.id);
+    if (error) return alert("Status nahi badla: " + error.message);
+    try {
+      const tid = Number(r.teacher_id_ref);
+      const amt = num(r.advance_deduction);
+      if (status === "Paid") await applyRecovery(tid, amt);
+      else await reverseRecovery(tid, amt);
+    } catch (e) {
+      alert("Status badal gaya lekin advance update nahi hua: " + (e instanceof Error ? e.message : ""));
+    }
+    loadData();
+  }
+
+  async function removeRecord(r: any) {
+    setMenuId(null);
+    if (!confirm(`${r.teacher_name} ka ${r.month} ${r.year} ka record delete karein?`)) return;
+    // Paid record delete ho to advance ki recovery wapas ulat do
+    if (r.status === "Paid" && num(r.advance_deduction) > 0) {
+      try {
+        await reverseRecovery(Number(r.teacher_id_ref), num(r.advance_deduction));
+      } catch (e) {
+        return alert("Advance ulat nahi hua: " + (e instanceof Error ? e.message : ""));
+      }
+    }
+    const { error } = await supabase.from("salary_records").delete().eq("id", r.id);
+    if (error) return alert("Delete nahi hua: " + error.message);
+    loadData();
+  }
+
+  // Give Advance modal ka save
+  const advSelected = teachers.find((t) => String(t.id) === advForm.teacherId);
+  const advAmt = num(advForm.amount);
+  const advMonths = num(advForm.months);
+  const advPerMonth = advAmt > 0 && advMonths > 0 ? Math.ceil(advAmt / advMonths) : 0;
+
+
+  async function saveEdit() {
+  if (!editing) return;
+  const tid = Number(editing.teacher_id_ref);
+  const active = advances.filter((a) => Number(a.teacher_id) === tid && a.status === "Active");
+  const balance = active.reduce((s, a) => s + num(a.amount) - num(a.amount_recovered), 0);
+  const others = records
+    .filter((r) => r.id !== editing.id && Number(r.teacher_id_ref) === tid && r.status === "Pending")
+    .reduce((s, r) => s + num(r.advance_deduction), 0);
+  if (num(editForm.advance) > Math.max(0, balance - others)) {
+    return alert("Advance kat'ti baaki advance se zyada nahi ho sakti.");
+  }
+  const netSalary = num(editing.basic_salary) + num(editForm.allowances) - num(editForm.deductions) - num(editForm.advance) - num(editing.absent_deduction);
+  if (netSalary < 0) return alert("Net salary minus mein ja rahi hai. Kat'tiyan check karein.");
+  setBusy(true);
+  const { error } = await supabase
+    .from("salary_records")
+    .update({
+      allowances: num(editForm.allowances),
+      deductions: num(editForm.deductions),
+      advance_deduction: num(editForm.advance),
+      net_salary: netSalary,
+    })
+    .eq("id", editing.id);
+  setBusy(false);
+  if (error) return alert("Save nahi hua: " + error.message);
+  setEditing(null);
+  loadData();
+}
+  async function saveAdvance() {
+    if (!advForm.teacherId || advAmt <= 0 || advMonths <= 0) {
+      return setAdvError("Teacher, amount aur months zaroori hain.");
+    }
+    const sal = num(advSelected?.salary);
+    if (sal && advAmt > sal) {
+      return setAdvError(`Advance monthly salary (Rs. ${sal.toLocaleString()}) se zyada nahi ho sakta.`);
+    }
+    setAdvBusy(true);
+    setAdvError("");
+    try {
+      await giveAdvance({ teacherId: Number(advForm.teacherId), amount: advAmt, recoveryMonths: advMonths, reason: advForm.reason });
+      setShowAdvance(false);
+      setAdvForm(emptyAdv);
+      loadData();
+    } catch (e) {
+      setAdvError(e instanceof Error ? e.message : "Advance save nahi hua");
+    }
+    setAdvBusy(false);
+  }
+
+  function exportCsv() {
+    if (filtered.length === 0) return alert("Export ke liye koi record nahi hai.");
+    const esc = (v: unknown) => '"' + String(v ?? "").replace(/"/g, '""') + '"';
+    const head = ["Teacher Name", "Teacher ID", "Designation", "Subject", "Month", "Year", "Basic Salary", "Allowances", "Deductions", "Absent Deduction", "Advance", "Net Salary", "Status"];
+    const lines = filtered.map((r) => [r.teacher_name, r.employee_id, r.designation, r.subject, r.month, r.year, r.basic_salary, r.allowances, r.deductions, r.absent_deduction, r.advance_deduction, net(r), r.status].map(esc).join(","));
+    const blob = new Blob([[head.map(esc).join(","), ...lines].join("\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "teacher-salary-records.csv";
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  const th = "border-r border-slate-200 px-2 py-3 text-center text-[11px] font-semibold text-slate-600 last:border-r-0";
+const td = "border-r border-slate-100 px-2 py-3 text-center text-[11px] text-navy last:border-r-0";
+  return (
+    <main className="flex flex-col gap-4 p-4">
+      {/* Top bar */}
+      <header className="flex h-10 items-center gap-4">
+        <div className="flex max-w-xl flex-1 items-center gap-2 rounded-lg bg-sky-50 px-3 py-2">
+          <Search className="size-4 text-muted" />
+          <input className="w-full bg-transparent text-sm outline-none" placeholder="Search anything..." />
+        </div>
+        <div className="ml-auto flex items-center gap-4">
+          <Bell className="size-5 text-navy" />
+          <div className="flex items-center gap-2">
+            <div className="grid size-9 place-items-center rounded-full bg-blue-600 text-white">A</div>
+            <div className="leading-tight">
+              <b className="text-sm text-navy">Admin</b>
+              <small className="block text-xs text-muted">Administrator</small>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      {/* Back link */}
+<Link href="/teachers" className="flex w-fit items-center gap-2 text-sm font-medium text-blue-600 hover:text-blue-700">
+  <ArrowLeft className="size-4" /> Back to Teachers
+</Link>
+
+      {/* Title */}
+      <section className="flex items-center gap-4">
+        <div className="grid size-16 place-items-center rounded-xl bg-blue-600 text-white"><Wallet className="size-8" /></div>
+        <div>
+          <h1 className="text-3xl font-bold text-navy">Teacher Salary Record</h1>
+          <p className="text-sm text-muted">View, manage and track teacher salary records.</p>
+        </div>
+      </section>
+
+      {genSkipped > 0 && (
+  <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+    {genSkipped} teachers ki salary teachers table mein set nahi hai, isliye unka salary record nahi bana.
+  </div>
+)}
+
+      {/* Filters */}
+      <section className="grid items-end gap-4 rounded-xl border border-slate-100 bg-white p-5 shadow-sm md:grid-cols-[1.2fr_1.2fr_1fr_1.4fr_auto]">
+        <div>
+          <label className="mb-1 block text-sm font-medium text-navy">Teacher</label>
+          <select className={field} value={dTeacher} onChange={(e) => setDTeacher(e.target.value)}>
+            <option value="">All Teachers</option>
+            {teachers.map((t) => <option key={t.id} value={String(t.id)}>{nameOf(t)}</option>)}
+          </select>
+        </div>
+        <div>
+          <label className="mb-1 block text-sm font-medium text-navy">Month</label>
+          <select className={field} value={dMonth} onChange={(e) => setDMonth(e.target.value)}>
+            <option value="">Select Month</option>
+            {MONTHS.map((m) => <option key={m} value={m}>{m}</option>)}
+          </select>
+        </div>
+        <div>
+          <label className="mb-1 block text-sm font-medium text-navy">Year</label>
+          <select className={field} value={dYear} onChange={(e) => setDYear(e.target.value)}>
+            <option value="">All Years</option>
+            {YEARS.map((y) => <option key={y} value={y}>{y}</option>)}
+          </select>
+        </div>
+        <div>
+          <label className="mb-1 block text-sm font-medium text-navy">Campus</label>
+          <select className={field} value={dCampus} onChange={(e) => setDCampus(e.target.value)}>
+            <option value="">All Campuses</option>
+            {campusList.map((c) => <option key={c.name} value={c.name}>{c.name}</option>)}
+          </select>
+        </div>
+        <button type="button" onClick={getRecord} className="flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-6 py-3 text-sm font-semibold text-white hover:bg-blue-700">
+          <Search className="size-4" /> Get Record
+        </button>
+      </section>
+
+      {/* Table card */}
+      <section className="rounded-xl border border-slate-100 bg-white p-5 shadow-sm">
+        <div className="mb-4 flex items-center gap-3">
+          <div className="flex max-w-md flex-1 items-center gap-2 rounded-lg border border-slate-300 px-3 py-2.5">
+            <Search className="size-4 text-blue-600" />
+            <input className="w-full bg-transparent text-sm outline-none" placeholder="Search teacher by name, ID or subject..." value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} />
+          </div>
+          <button type="button" onClick={exportCsv} className="ml-auto flex items-center gap-2 rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-semibold text-blue-600">
+            <Upload className="size-4" /> Export
+          </button>
+<button type="button" onClick={loadData} className="flex items-center gap-2 rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-semibold text-blue-600">
+  Sync attendance
+</button>
+<button type="button" onClick={() => { setAdvForm(emptyAdv); setAdvError(""); setShowAdvance(true); }} className="flex items-center gap-2 rounded-lg border border-blue-600 px-4 py-2.5 text-sm font-semibold text-blue-600 hover:bg-blue-50">
+  Give Advance
+</button>
+          <button type="button" onClick={() => { setForm(emptyForm); setAdvDed(0); setAbsentDays(0); setAbsentDed(0); setAdding(true); }} className="flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700">
+            <Plus className="size-4" /> Add Salary Record
+          </button>
+        </div>
+
+        <div className="rounded-lg border border-slate-200">
+          <table className="w-full text-left">
+            <thead className="bg-slate-50">
+              <tr>{["Sr. #", "Teacher Name", "Teacher ID", "Designation", "Subject", "Month", "Year", "Basic Salary", "Allowances", "Deductions", "Absent", "Advance", "Net Salary", "Status", "Actions"].map((h) => <th key={h} className={th}>{h}</th>)}</tr>
+            </thead>
+            <tbody>
+              {loading && <tr><td colSpan={15} className="p-6 text-center text-sm text-muted">Loading...</td></tr>}
+              {!loading && pageRows.length === 0 && <tr><td colSpan={15} className="p-6 text-center text-sm text-muted">Koi salary record nahi mila.</td></tr>}
+              {pageRows.map((r, i) => (
+                <tr key={r.id} className="border-t border-slate-100">
+                  <td className={td}>{startIdx + i + 1}</td>
+                  <td className={td}>{r.teacher_name}</td>
+                  <td className={td}>{r.employee_id || "-"}</td>
+                  <td className={td}>{r.designation || "-"}</td>
+                  <td className={td}>{r.subject || "-"}</td>
+                  <td className={td}>{r.month}</td>
+                  <td className={td}>{r.year}</td>
+                  <td className={td}>{money(r.basic_salary)}</td>
+                  <td className={td}>{money(r.allowances)}</td>
+                  <td className={td}>{money(r.deductions)}</td>
+                  <td className={td}>
+                  {money(r.absent_deduction)}
+                  {num(r.absent_days) > 0 && <span className="block text-[10px] text-muted">{r.absent_days} din</span>}
+                  </td>
+                  <td className={td}>{money(r.advance_deduction)}</td>
+                  <td className={td + "  font-semibold"}>{money(net(r))}</td>
+                  <td className={td}>
+                    <span className={"rounded-full px-3 py-1 text-xs font-medium " + (r.status === "Paid" ? "bg-emerald-100 text-emerald-700" : "bg-amber-100 text-amber-700")}>{r.status}</span>
+                  </td>
+                  <td className={td + " relative"}>
+                   <div className="flex items-center justify-center gap-2">
+                      <button type="button" onClick={() => setViewing(r)} aria-label="View" className="grid size-7 place-items-center rounded-full bg-blue-50 text-blue-600"><Eye className="size-4" /></button>
+                      <button
+                        type="button"
+                        aria-label="More"
+                        onClick={(e) => {
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          const menuH = 190;
+                          const top = rect.bottom + 4 + menuH > window.innerHeight ? rect.top - menuH - 4 : rect.bottom + 4;
+                          setMenuPos({ top, left: rect.right - 160 });
+                          setMenuId(menuId === r.id ? null : r.id);
+                        }}
+                        className="grid size-7 place-items-center rounded-full text-slate-600 hover:bg-slate-100"
+                      >
+                        <MoreVertical className="size-4" />
+                      </button>
+                    </div>
+                    {menuId === r.id && (
+                      <>
+                        <div className="fixed inset-0 z-10" onClick={() => setMenuId(null)} />
+                        <div style={{ top: menuPos.top, left: menuPos.left }} className="fixed z-20 w-40 rounded-lg border border-slate-200 bg-white py-1 shadow-lg">
+                         {r.status !== "Paid" ? (
+  <button type="button" onClick={() => setStatus(r, "Paid")} className="block w-full px-3 py-1.5 text-left text-xs text-navy hover:bg-blue-50">Mark as Paid</button>
+) : (
+  <button type="button" onClick={() => { setMenuId(null); setAdminMsg(true); }} className="block w-full px-3 py-1.5 text-left text-xs text-navy hover:bg-blue-50">Mark as Pending</button>
+)}
+
+{r.status !== "Paid" && (
+  <button
+    type="button"
+    onClick={() => {
+      setMenuId(null);
+      setEditing(r);
+      setEditForm({ allowances: String(num(r.allowances)), deductions: String(num(r.deductions)), advance: String(num(r.advance_deduction)) });
+    }}
+    className="block w-full px-3 py-1.5 text-left text-xs text-navy hover:bg-blue-50"
+  >
+    Edit amounts
+  </button>
+)}
+                          <button type="button" onClick={() => { setMenuId(null); setAdvTeacher(r); }} className="block w-full px-3 py-1.5 text-left text-xs text-navy hover:bg-blue-50">Advance details</button>
+                          <button type="button" onClick={() => removeRecord(r)} className="block w-full px-3 py-1.5 text-left text-xs text-red-500 hover:bg-red-50">Delete record</button>
+                        </div>
+                      </>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+<div className="mt-4 flex items-center justify-between text-xs text-muted">
+  <span>Showing {filtered.length === 0 ? 0 : startIdx + 1} to {Math.min(startIdx + perPage, filtered.length)} of {filtered.length} records</span>
+  <div className="flex items-center gap-3">
+    <span>Rows per page</span>
+    <select
+      value={perPage}
+      onChange={(e) => { setPerPage(Number(e.target.value)); setPage(1); }}
+      className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs text-navy outline-none focus:border-blue-500"
+    >
+      {[10, 25, 50, 100].map((n) => <option key={n} value={n}>{n}</option>)}
+    </select>
+    <div className="flex items-center gap-1.5">
+      <button type="button" disabled={safePage <= 1} onClick={() => setPage(safePage - 1)} className="grid size-8 place-items-center rounded-md border border-slate-300 text-blue-600 disabled:opacity-40"><ChevronLeft className="size-4" /></button>
+      {pageNumbers.map((p) => (
+        <button key={p} type="button" onClick={() => setPage(p)} className={"grid size-8 place-items-center rounded-md border text-sm font-medium " + (p === safePage ? "border-blue-600 bg-blue-600 text-white" : "border-slate-300 bg-white text-navy")}>{p}</button>
+      ))}
+      <button type="button" disabled={safePage >= totalPages} onClick={() => setPage(safePage + 1)} className="grid size-8 place-items-center rounded-md border border-slate-300 text-blue-600 disabled:opacity-40"><ChevronRight className="size-4" /></button>
+    </div>
+  </div>
+</div>
+      </section>
+
+      {/* View modal */}
+      {viewing && (
+        <Modal title="Salary Details" onClose={() => setViewing(null)}>
+          <div className="flex flex-col text-sm">
+            {[
+              ["Teacher", viewing.teacher_name], ["Teacher ID", viewing.employee_id], ["Designation", viewing.designation], ["Subject", viewing.subject],
+              ["Campus", viewing.campus], ["Month / Year", viewing.month + " " + viewing.year], ["Basic Salary", "Rs. " + money(viewing.basic_salary)],
+              ["Allowances", "Rs. " + money(viewing.allowances)], ["Deductions", "Rs. " + money(viewing.deductions)],
+              ["Absent", num(viewing.absent_days) + " din (Rs. " + money(viewing.absent_deduction) + ")"],
+              ["Advance", "Rs. " + money(viewing.advance_deduction)],
+              ["Net Salary", "Rs. " + money(net(viewing))], ["Status", viewing.status],
+            ].map(([k, v]) => (
+              <div key={k} className="flex justify-between border-b border-slate-100 py-2 last:border-0">
+                <span className="text-muted">{k}</span><b className="text-navy">{v || "-"}</b>
+              </div>
+            ))}
+          </div>
+        </Modal>
+      )}
+
+      {/* Add modal */}
+      {adding && (
+        <Modal title="Add Salary Record" onClose={() => setAdding(false)}>
+          <div className="grid grid-cols-2 gap-3 text-sm">
+            <div className="col-span-2">
+              <label className="mb-1 block font-medium text-navy">Teacher *</label>
+              <select className={field} value={form.teacherId} onChange={(e) => pickTeacher(e.target.value)}>
+                <option value="">Select teacher</option>
+                {teachers.map((t) => <option key={t.id} value={String(t.id)}>{nameOf(t)} {empOf(t) ? `(${empOf(t)})` : ""}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block font-medium text-navy">Month</label>
+              <select className={field} value={form.month} onChange={(e) => setForm({ ...form, month: e.target.value })}>{MONTHS.map((m) => <option key={m} value={m}>{m}</option>)}</select>
+            </div>
+            <div>
+              <label className="mb-1 block font-medium text-navy">Year</label>
+              <select className={field} value={form.year} onChange={(e) => setForm({ ...form, year: e.target.value })}>{YEARS.map((y) => <option key={y} value={y}>{y}</option>)}</select>
+            </div>
+            <div>
+              <label className="mb-1 block font-medium text-navy">Basic Salary *</label>
+              <input type="number" className={field} value={form.basic} onChange={(e) => setForm({ ...form, basic: e.target.value })} />
+            </div>
+            <div>
+              <label className="mb-1 block font-medium text-navy">Allowances</label>
+              <input type="number" className={field} value={form.allowances} onChange={(e) => setForm({ ...form, allowances: e.target.value })} />
+            </div>
+            <div>
+              <label className="mb-1 block font-medium text-navy">Deductions</label>
+              <input type="number" className={field} value={form.deductions} onChange={(e) => setForm({ ...form, deductions: e.target.value })} />
+            </div>
+            <div>
+              <label className="mb-1 block font-medium text-navy">Status</label>
+              <select className={field} value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value })}>{STATUSES.map((s) => <option key={s} value={s}>{s}</option>)}</select>
+            </div>
+            <div className="col-span-2">
+  <label className="mb-1 block font-medium text-navy">Absent deduction (auto)</label>
+  <input type="number" min={0} className={field} value={absentDed} onChange={(e) => setAbsentDed(num(e.target.value))} />
+  <p className="mt-1 text-xs text-muted">
+    {form.teacherId ? `${absentDays} din absent × Rs. ${money(perDay)} = Rs. ${money(autoAbsent)}. ` : ""}
+    Zaroorat ho to badal sakte hain.
+  </p>
+</div>
+            <div className="col-span-2">
+              <label className="mb-1 block font-medium text-navy">Advance deduction (auto)</label>
+              <input type="number" min={0} className={field} value={advDed} onChange={(e) => setAdvDed(num(e.target.value))} />
+              <p className="mt-1 text-xs text-muted">Teacher select karte hi active advance ki kat'ti khud aa jati hai. Zaroorat ho to badal sakte hain.</p>
+            </div>
+            <div className="col-span-2 flex justify-between rounded-lg bg-sky-50 px-4 py-3">
+              <span className="font-medium text-navy">Net Salary</span><b className="text-navy">Rs. {formNet.toLocaleString()}</b>
+            </div>
+          </div>
+          <div className="mt-4 flex justify-end gap-2">
+            <button type="button" onClick={() => setAdding(false)} className="rounded-lg border border-slate-300 px-4 py-2 text-sm text-navy">Cancel</button>
+            <button type="button" onClick={saveRecord} disabled={busy} className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-60">{busy ? "Saving..." : "Save Record"}</button>
+          </div>
+        </Modal>
+      )}
+
+      {/* Give Advance modal */}
+      {showAdvance && (
+        <Modal title="Give Advance" onClose={() => setShowAdvance(false)}>
+          {advError && <div className="mb-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{advError}</div>}
+          <div className="flex flex-col gap-3 text-sm">
+            <div>
+              <label className="mb-1 block font-medium text-navy">Teacher *</label>
+              <select className={field} value={advForm.teacherId} onChange={(e) => setAdvForm({ ...advForm, teacherId: e.target.value })}>
+                <option value="">Select teacher</option>
+                {teachers.map((t) => <option key={t.id} value={String(t.id)}>{nameOf(t)} {empOf(t) ? `(${empOf(t)})` : ""}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block font-medium text-navy">Advance Amount (PKR) *</label>
+              <input type="number" className={field} value={advForm.amount} onChange={(e) => setAdvForm({ ...advForm, amount: e.target.value })} />
+            </div>
+            <div>
+              <label className="mb-1 block font-medium text-navy">Recover in (months) *</label>
+              <input type="number" min={1} className={field} value={advForm.months} onChange={(e) => setAdvForm({ ...advForm, months: e.target.value })} />
+              {advPerMonth > 0 && <p className="mt-1 text-xs text-muted">Har mahine Rs. {advPerMonth.toLocaleString()} salary se katenge.</p>}
+            </div>
+            <div>
+              <label className="mb-1 block font-medium text-navy">Reason (optional)</label>
+              <input className={field} value={advForm.reason} onChange={(e) => setAdvForm({ ...advForm, reason: e.target.value })} />
+            </div>
+          </div>
+          <div className="mt-4 flex justify-end gap-2">
+            <button type="button" onClick={() => setShowAdvance(false)} className="rounded-lg border border-slate-300 px-4 py-2 text-sm text-navy">Cancel</button>
+            <button type="button" onClick={saveAdvance} disabled={advBusy} className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-60">{advBusy ? "Saving..." : "Save Advance"}</button>
+          </div>
+        </Modal>
+      )}
+
+{/* Contact admin popup */}
+{adminMsg && (
+  <Modal title="Action not allowed" onClose={() => setAdminMsg(false)}>
+    <p className="text-sm text-navy">This salary has already been marked as Paid. Please contact the admin to change it back to Pending.</p>
+    <div className="mt-4 flex justify-end">
+      <button type="button" onClick={() => setAdminMsg(false)} className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white">OK</button>
+    </div>
+  </Modal>
+)}
+
+{editing && (
+  <Modal title={`Edit: ${editing.teacher_name} (${editing.month} ${editing.year})`} onClose={() => setEditing(null)}>
+    <div className="grid grid-cols-2 gap-3 text-sm">
+      <div className="col-span-2 flex justify-between rounded-lg bg-slate-50 px-4 py-2">
+        <span className="text-muted">Basic salary</span><b className="text-navy">Rs. {money(editing.basic_salary)}</b>
+      </div>
+      <div className="col-span-2 flex justify-between rounded-lg bg-slate-50 px-4 py-2">
+        <span className="text-muted">Absent ({num(editing.absent_days)} din, auto)</span><b className="text-navy">Rs. {money(editing.absent_deduction)}</b>
+      </div>
+      <div>
+        <label className="mb-1 block font-medium text-navy">Allowances</label>
+        <input type="number" min={0} className={field} value={editForm.allowances} onChange={(e) => setEditForm({ ...editForm, allowances: e.target.value })} />
+      </div>
+      <div>
+        <label className="mb-1 block font-medium text-navy">Deductions</label>
+        <input type="number" min={0} className={field} value={editForm.deductions} onChange={(e) => setEditForm({ ...editForm, deductions: e.target.value })} />
+      </div>
+      <div className="col-span-2">
+        <label className="mb-1 block font-medium text-navy">Advance deduction</label>
+        <input type="number" min={0} className={field} value={editForm.advance} onChange={(e) => setEditForm({ ...editForm, advance: e.target.value })} />
+      </div>
+      <div className="col-span-2 flex justify-between rounded-lg bg-sky-50 px-4 py-3">
+        <span className="font-medium text-navy">Net Salary</span>
+        <b className="text-navy">Rs. {(num(editing.basic_salary) + num(editForm.allowances) - num(editForm.deductions) - num(editForm.advance) - num(editing.absent_deduction)).toLocaleString()}</b>
+      </div>
+    </div>
+    <div className="mt-4 flex justify-end gap-2">
+      <button type="button" onClick={() => setEditing(null)} className="rounded-lg border border-slate-300 px-4 py-2 text-sm text-navy">Cancel</button>
+      <button type="button" onClick={saveEdit} disabled={busy} className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-60">{busy ? "Saving..." : "Save"}</button>
+    </div>
+  </Modal>
+)}
+      {/* Advance details modal */}
+      {advTeacher && (
+        <Modal title={`Advance details: ${advTeacher.teacher_name}`} onClose={() => setAdvTeacher(null)}>
+          {(() => {
+            const list = advances.filter((a) => String(a.teacher_id) === String(advTeacher.teacher_id_ref));
+            if (list.length === 0) return <p className="text-sm text-muted">Is teacher ka koi advance nahi hai.</p>;
+            const total = list.reduce((s, a) => s + num(a.amount), 0);
+            const rec = list.reduce((s, a) => s + num(a.amount_recovered), 0);
+            return (
+              <div className="text-sm">
+                <div className="mb-3 grid grid-cols-3 gap-2 rounded-lg bg-sky-50 p-3 text-center">
+                  <div><small className="block text-muted">Total</small><b className="text-navy">{money(total)}</b></div>
+                  <div><small className="block text-muted">Recovered</small><b className="text-navy">{money(rec)}</b></div>
+                  <div><small className="block text-muted">Baaki</small><b className="text-navy">{money(total - rec)}</b></div>
+                </div>
+                {list.map((a) => (
+                  <div key={a.id} className="flex justify-between border-b border-slate-100 py-2 last:border-0">
+                    <span className="text-navy">{a.advance_date}: Rs. {money(a.amount)} ({a.recovery_months} mahine){a.reason ? `, ${a.reason}` : ""}</span>
+                    <b className={a.status === "Cleared" ? "text-emerald-600" : "text-amber-600"}>{a.status}</b>
+                  </div>
+                ))}
+              </div>
+            );
+          })()}
+        </Modal>
+      )}
+    </main>
+  );
+}
