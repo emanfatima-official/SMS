@@ -66,7 +66,6 @@ export default function AddExpense() {
     setForm({ ...form, [key]: value });
   }
 
-  useEffect(() => {
       useEffect(() => {
     // wait until we know who is logged in
     if (!isAdmin && !myCampus) return;
@@ -79,7 +78,10 @@ export default function AddExpense() {
         .order("created_at", { ascending: false });
       // a campus user only sees the expenses of their own campus
       if (!isAdmin) eq = eq.ilike("campus", myCampus);
-      const [c, e] = await Promise.all([supabase.from("ledger_categories").select("*").eq("type", "Expense").order("name", { ascending: true }), eq]);
+      const [c, e] = await Promise.all([
+        supabase.from("ledger_categories").select("*").eq("type", "Expense").order("name", { ascending: true }),
+        eq,
+      ]);
       if (c.error) console.log(c.error);
       else setCategories((c.data || []) as any[]);
       if (e.error) console.log(e.error);
