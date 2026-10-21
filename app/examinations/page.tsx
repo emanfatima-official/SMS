@@ -31,9 +31,11 @@ import {
   CalendarCheck,
   UserX,
   X,
+  Lock,
 } from "lucide-react";
 import { campuses } from "@/components/campusData";
 import { supabase } from "@/components/supabaseClient";
+import { useProfile } from "@/components/profileContext";
 
 // A student passes a subject when marks are at least this percentage. Change it here.
 const PASS_PERCENT = 40;
@@ -67,6 +69,7 @@ const field = "rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs o
 const barColors = ["#1a6dff", "#12c47a", "#9b4dff", "#f5a623", "#ff5c8a", "#06b6d4", "#64748b", "#ef4444"];
 const avatarColors = ["#1a6dff", "#12c47a", "#f5a623", "#ef4444", "#9b4dff", "#0ea5e9", "#14b8a6", "#ec4899"];
 const defaultSubjects = ["Mathematics", "Physics", "Chemistry", "English", "Urdu", "Computer Science", "Science"];
+const campusList = campuses.filter((c) => c.name !== "All Campuses");
 
 function toISO(d: Date) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -147,6 +150,11 @@ export default function Examination() {
   const sessionSet = useRef(false);
   const tableRef = useRef<HTMLDivElement>(null);
 
+  // Login ki pehchan: admin sab jagah edit kar sakta hai, campus wala sirf apne campus mein
+  const { profile, isAdmin, campus: myCampus, ownsCampus } = useProfile();
+  const displayName = profile?.fullName || "User";
+  const roleLabel = isAdmin ? "Administrator" : "Campus Staff";
+
   const [results, setResults] = useState<Result[]>([]);
   const [students, setStudents] = useState<any[]>([]);
   const [classRows, setClassRows] = useState<any[]>([]);
@@ -155,7 +163,11 @@ export default function Examination() {
   const [loading, setLoading] = useState(true);
   const [now, setNow] = useState<Date | null>(null);
 
-  const [campus, setCampus] = useState("");
+  // Shuru mein apna campus (admin ke liye All Campuses); dropdown sab ke liye khula hai
+  const [campusSel, setCampusSel] = useState<string | null>(null);
+  const campus = campusSel ?? myCampus;
+  const viewOnly = !isAdmin && !sameText(campus, myCampus);
+
   const [session, setSession] = useState("");
   const [fClass, setFClass] = useState("");
   const [fSection, setFSection] = useState("");
@@ -335,10 +347,11 @@ export default function Examination() {
   // ---------- Actions ----------
   function openAdd() {
     setEditingId(null);
-    setForm({ ...emptyForm(), campus: campus || "", session: session || currentSession() });
+    setForm({ ...emptyForm(), campus: isAdmin ? campus : myCampus, session: session || currentSession() });
     setModal("form");
   }
   function openEdit(r: Result) {
+    if (!ownsCampus(r.campus)) return alert("Aap sirf apne campus ke results badal sakte hain.");
     setMenuId(null);
     setEditingId(r.id);
     setForm({
@@ -361,6 +374,7 @@ export default function Examination() {
     if (!form.student_name.trim()) return alert("Student name is required.");
     if (!form.subject.trim()) return alert("Subject is required.");
     if (!form.campus) return alert("Please select a campus.");
+    if (!ownsCampus(form.campus)) return alert("Aap sirf apne campus ke results add ya edit kar sakte hain.");
     if (!form.grade) return alert("Please select a class.");
     const total = Number(form.total_marks);
     const obtained = form.is_absent ? 0 : Number(form.marks_obtained);
@@ -393,6 +407,7 @@ export default function Examination() {
 
   async function deleteResult(r: Result) {
     setMenuId(null);
+    if (!ownsCampus(r.campus)) return alert("Aap sirf apne campus ke results delete kar sakte hain.");
     if (!confirm(`Delete ${r.subject} result of "${r.student_name}"? This cannot be undone.`)) return;
     const { error } = await supabase.from("exam_results").delete().eq("id", r.id);
     if (error) return alert("Could not delete: " + error.message);
@@ -475,10 +490,10 @@ export default function Examination() {
             {pendingApps > 0 && <span className="absolute -right-2 -top-2 grid size-4 place-items-center rounded-full bg-red-500 text-[0.55rem] text-white">{pendingApps}</span>}
           </Link>
           <div className="flex items-center gap-2">
-            <div className="grid size-10 place-items-center rounded-full bg-navy text-white">A</div>
+            <div className="grid size-10 place-items-center rounded-full bg-navy text-white">{displayName.trim()[0]?.toUpperCase() || "U"}</div>
             <div className="leading-tight">
-              <b className="text-sm text-navy">Admin</b>
-              <small className="block text-xs text-muted">Administrator</small>
+              <b className="text-sm text-navy">{displayName}</b>
+              <small className="block text-xs text-muted">{roleLabel}</small>
             </div>
           </div>
         </div>
@@ -497,9 +512,9 @@ export default function Examination() {
             <span className="flex items-center gap-1.5"><Clock className="size-4" />{now ? now.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" }) : ""}</span>
             <label className="relative flex items-center gap-2 rounded-lg bg-violet-600 px-4 py-2 text-white shadow-sm">
               <Building2 className="size-4" />
-              <select className="min-w-36 cursor-pointer appearance-none bg-transparent pr-6 text-xs font-semibold text-white outline-none" value={campus} onChange={(e) => setCampus(e.target.value)}>
+              <select className="min-w-36 cursor-pointer appearance-none bg-transparent pr-6 text-xs font-semibold text-white outline-none" value={campus} onChange={(e) => setCampusSel(e.target.value)}>
                 <option value="" className="text-navy">All Campuses</option>
-                {campuses.map((c) => <option key={c.name} value={c.name} className="text-navy">{c.name}</option>)}
+                {campusList.map((c) => <option key={c.name} value={c.name} className="text-navy">{c.name}</option>)}
               </select>
               <ChevronDown className="pointer-events-none absolute right-3 size-4" />
             </label>
@@ -521,6 +536,16 @@ export default function Examination() {
           </div>
         </div>
       </section>
+
+      {/* Doosre campus ka data: sirf dekhne ke liye */}
+      {viewOnly && (
+        <div className="flex items-center gap-2 rounded-lg bg-amber-50 px-4 py-2 text-xs text-amber-700">
+          <Lock className="size-4 shrink-0" />
+          <span>
+            {campus || "All Campuses"} ka data dikh raha hai. Tabdeeli sirf apne campus ({myCampus || "-"}) ke results mein ho sakti hai.
+          </span>
+        </div>
+      )}
 
       {/* Class + section filters */}
       <section className="grid grid-cols-2 gap-3">
@@ -635,6 +660,7 @@ export default function Examination() {
                 {!loading && pageRows.length === 0 && <tr><td colSpan={10} className="p-4 text-center text-muted">No results found. Use Create Exam to add marks.</td></tr>}
                 {pageRows.map((r, i) => {
                   const st = statusOf(r);
+                  const canEdit = ownsCampus(r.campus);
                   return (
                     <tr key={r.id} className="border-b border-slate-100">
                       <td className="p-2">{(currentPage - 1) * perPage + i + 1}.</td>
@@ -656,10 +682,16 @@ export default function Examination() {
                       <td className="relative p-2">
                         <span className="flex items-center gap-2 text-brand">
                           <button type="button" onClick={() => { setActive(r); setModal("view"); }} aria-label="View result"><Eye className="size-4" /></button>
-                          <button type="button" onClick={() => openEdit(r)} aria-label="Edit result"><Pencil className="size-4" /></button>
-                          <button type="button" onClick={() => setMenuId(menuId === r.id ? null : r.id)} aria-label="More actions"><MoreVertical className="size-4 text-muted" /></button>
+                          {canEdit ? (
+                            <>
+                              <button type="button" onClick={() => openEdit(r)} aria-label="Edit result"><Pencil className="size-4" /></button>
+                              <button type="button" onClick={() => setMenuId(menuId === r.id ? null : r.id)} aria-label="More actions"><MoreVertical className="size-4 text-muted" /></button>
+                            </>
+                          ) : (
+                            <span title="Sirf dekhne ke liye (doosre campus ka record)"><Lock className="size-3.5 text-slate-300" /></span>
+                          )}
                         </span>
-                        {menuId === r.id && (
+                        {canEdit && menuId === r.id && (
                           <>
                             <div className="fixed inset-0 z-10" onClick={() => setMenuId(null)} />
                             <div className="absolute right-2 top-8 z-20 w-36 rounded-lg border border-slate-200 bg-white py-1 shadow-lg">
@@ -765,9 +797,11 @@ export default function Examination() {
               </div>
             ))}
           </div>
-          <div className="mt-4 flex justify-end">
-            <button type="button" onClick={() => openEdit(active)} className="rounded-lg bg-brand px-4 py-1.5 text-xs text-white">Edit</button>
-          </div>
+          {ownsCampus(active.campus) && (
+            <div className="mt-4 flex justify-end">
+              <button type="button" onClick={() => openEdit(active)} className="rounded-lg bg-brand px-4 py-1.5 text-xs text-white">Edit</button>
+            </div>
+          )}
         </Modal>
       )}
 
@@ -785,9 +819,9 @@ export default function Examination() {
             </div>
             <div>
               <label className="mb-1 block font-medium text-navy">Campus *</label>
-              <select className={field + " w-full"} value={form.campus} onChange={(e) => setForm({ ...form, campus: e.target.value })}>
+              <select className={field + " w-full disabled:bg-slate-100"} value={form.campus} disabled={!isAdmin} onChange={(e) => setForm({ ...form, campus: e.target.value })}>
                 <option value="">Select campus</option>
-                {campuses.map((c) => <option key={c.name} value={c.name}>{c.name}</option>)}
+                {campusList.map((c) => <option key={c.name} value={c.name}>{c.name}</option>)}
               </select>
             </div>
             <div className="grid grid-cols-2 gap-2">
