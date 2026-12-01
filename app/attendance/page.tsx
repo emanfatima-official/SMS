@@ -8,14 +8,14 @@ import { useRouter } from "next/navigation";
 import { Bell, Search,
   Building2, Calendar, Download, Printer,CheckCircle2, GraduationCap,User, Users,BarChart3, 
   Eye,Pencil, MoreHorizontal,ChevronRight, ChevronLeft,  ChevronDown, ArrowLeft,
-  Info, XCircle, Clock, CalendarCheck,  UserX, Timer, UserRound,
-} from "lucide-react";
+  Info, XCircle, Clock, UserRound, X
+  } from "lucide-react";
 import { campuses } from "@/components/campusData";
 import { supabase } from "@/components/supabaseClient";
 import { useProfile } from "@/components/profileContext";
 
 const card = "rounded-xl bg-white p-3 shadow-sm";
-const field = "rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs outline-none";
+const field = "rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm outline-none";
 const campusList = campuses.filter((c) => c.name !== "All Campuses");
 const STATUSES = ["Present", "Absent", "Late", "Leave"];
 const DAY_LABELS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -61,6 +61,8 @@ function normGender(g: unknown) {
   if (["female", "f"].includes(v)) return "Female";
   return "";
 }
+const isActiveStudent = (s: any) =>
+  String(s?.status ?? "").trim().toLowerCase() === "active";
 function initials(name: unknown) {
   const parts = String(name ?? "").trim().split(/\s+/).filter(Boolean);
   if (parts.length === 0) return "?";
@@ -83,8 +85,9 @@ async function loadAttendance(fromDate: string, toDate: string, scopeCampus: str
     if (toDate) query = query.lte("date", toDate);
     if (scopeCampus) query = query.ilike("campus", scopeCampus);
     const { data, error } = await query
-      .order("date", { ascending: false })
-      .range(i * 1000, i * 1000 + 999);
+  .order("date", { ascending: false })
+  .order("id", { ascending: true })
+  .range(i * 1000, i * 1000 + 999);
     if (error) {
       console.log(error);
       break;
@@ -92,14 +95,26 @@ async function loadAttendance(fromDate: string, toDate: string, scopeCampus: str
     all.push(...(data || []));
     if (!data || data.length < 1000) break;
   }
-  return scopeCampus ? all.filter((r) => sameText(r.campus, scopeCampus)) : all;
+  const unique = Array.from(new Map(all.map((r) => [String(r.id), r])).values());
+return scopeCampus ? unique.filter((r) => sameText(r.campus, scopeCampus)) : unique;
+}
+// the database sends at most 1000 rows at a time, so the students are read page by page
+async function readAllStudents() {
+  const all: any[] = [];
+  for (let p = 0; p < 40; p++) {
+    const { data, error } = await supabase.from("students").select("*").order("id").range(p * 1000, p * 1000 + 999);
+    if (error) return { data: all, error };
+    all.push(...(data || []));
+    if (!data || data.length < 1000) break;
+  }
+  return { data: all, error: null };
 }
 
 export default function Attendance() {
   const router = useRouter();
 
   // who is logged in: the admin sees every campus, a campus user sees only their own campus
-  const { profile, isAdmin, campus: myCampus } = useProfile();
+   const { profile, isAdmin, campus: myCampus, ownsCampus } = useProfile();
 
   const [rows, setRows] = useState<any[]>([]);
   const [students, setStudents] = useState<any[]>([]);
@@ -109,11 +124,10 @@ export default function Attendance() {
   const [now, setNow] = useState<Date | null>(null);
   const [tab, setTab] = useState<"student" | "teacher">("student");
 
-  const [campusSel, setCampusSel] = useState("");
-  // a campus user is always locked to their own campus
-  const campus = isAdmin ? campusSel : myCampus;
+  const [campusSel, setCampusSel] = useState<string | null>(null);
+  const campus = campusSel ?? myCampus; // starts with the user's own campus, any campus can be viewed later
   function setCampus(v: string) {
-    if (isAdmin) setCampusSel(v);
+    setCampusSel(v);
   }
 
   const [cls, setCls] = useState("");
@@ -128,6 +142,8 @@ export default function Attendance() {
   const [perPageInput, setPerPageInput] = useState("10");
   const perPage = Math.max(1, Math.min(1000, parseInt(perPageInput, 10) || 10));
   const [editingId, setEditingId] = useState<string | null>(null);
+    const [viewRow, setViewRow] = useState<any | null>(null);
+    const [printing, setPrinting] = useState(false);
 
   useEffect(() => {
     setNow(new Date());
@@ -140,24 +156,18 @@ export default function Attendance() {
   useEffect(() => {
     // wait until we know who is logged in
     if (!isAdmin && !myCampus) return;
-    async function load() {
-      let sq = supabase.from("students").select("*");
-      let tq = supabase.from("teachers").select("*");
-      let cq = supabase.from("classes").select("*");
-      if (!isAdmin) {
-        // a campus user only receives the data of their own campus
-        sq = sq.ilike("campus", myCampus);
-        tq = tq.ilike("campus", myCampus);
-        cq = cq.ilike("campus", myCampus);
-      }
-      const [s, t2, c] = await Promise.all([sq, tq, cq]);
+       async function load() {
+            const [s, t2, c] = await Promise.all([
+        readAllStudents(),
+        supabase.from("teachers").select("*"),
+        supabase.from("classes").select("*"),
+      ]);
       if (c.error) console.log(c.error);
       if (s.error) console.log(s.error);
       if (t2.error) console.log(t2.error);
-      const mine = (r: any) => isAdmin || sameText(r.campus, myCampus);
-      setClassRows(((c.data || []) as any[]).filter(mine));
-      setStudents(((s.data || []) as any[]).filter(mine));
-      setTeachers(((t2.data || []) as any[]).filter(mine));
+      setClassRows((c.data || []) as any[]);
+      setStudents((s.data || []) as any[]);
+      setTeachers((t2.data || []) as any[]);
     }
     load();
   }, [isAdmin, myCampus]);
@@ -166,7 +176,7 @@ export default function Attendance() {
     if (!isAdmin && !myCampus) return;
     async function loadRows() {
       setLoading(true);
-      setRows(await loadAttendance(fromDate, toDate, isAdmin ? "" : myCampus));
+      setRows(await loadAttendance(fromDate, toDate, ""));
       setLoading(false);
     }
     loadRows();
@@ -178,6 +188,11 @@ export default function Attendance() {
   }, []);
 
   async function changeStatus(id: string, status: string) {
+        const row = rows.find((r) => r.id === id);
+    if (row && !ownsCampus(row.campus)) {
+      setEditingId(null);
+      return alert("You can only edit attendance of your own campus.");
+    }
     setRows((prev) => prev.map((r) => (r.id === id ? { ...r, status } : r)));
     setEditingId(null);
     const { error } = await supabase.from("attendance").update({ status }).eq("id", id);
@@ -185,11 +200,11 @@ export default function Attendance() {
   }
 
   function exportCsv(list: any[]) {
-    const header = ["Sr", "Name", "Roll No", "Class", "Section", "Campus", "Date", "Status"];
-    const data = list.map((r, i) => [
-      i + 1,
-      r.person_name || "-",
-      String(r.roll_no ?? "-"),
+    const header = ["Sr", "Registration No", "Name", "Class", "Section", "Campus", "Date", "Status"];
+  const data = list.map((r, i) => [
+    i + 1,
+    regOfRow(r),
+    r.person_name || "-",
       className(r.grade),
       r.section || "-",
       r.campus || "-",
@@ -208,6 +223,28 @@ export default function Attendance() {
   const isStudents = tab === "student";
   const today = now ? isoDate(now) : "";
   const inCampus = (r: any) => !campus || sameText(r.campus, campus);
+  // Sirf active students (Students page ke Active card jaisa)
+const activeStudents = students.filter(isActiveStudent);
+const activeIds = new Set(activeStudents.map((s) => String(s.id)));
+const studentsReady = students.length > 0;
+    // Registration number from the real students table
+  const REG_KEYS = ["registration_no", "reg_no", "registration_number", "admission_no", "admission_number", "reg_number"];
+  const detailKey = (name: unknown, c: unknown, grade: unknown, sec: unknown) =>
+    [name, c, gKey(grade), sec].map((v) => String(v ?? "").trim().toLowerCase()).join("|");
+  const regById = new Map<string, string>();
+  const regByDetails = new Map<string, Set<string>>();
+  students.forEach((s) => {
+    const reg = cval(s, REG_KEYS);
+    if (!reg) return;
+    regById.set(String(s.id), reg);
+    const k = detailKey(cval(s, ["name", "full_name", "student_name"]), s.campus, s.grade, s.section);
+    regByDetails.set(k, (regByDetails.get(k) || new Set<string>()).add(reg));
+  });
+  const regOfRow = (r: any) => {
+    if (r.student_id && regById.has(String(r.student_id))) return regById.get(String(r.student_id)) as string;
+    const set = regByDetails.get(detailKey(r.person_name, r.campus, r.grade, r.section));
+    return set && set.size === 1 ? Array.from(set)[0] : "-";
+  };
 
   // ---------- Scope: records for current tab + filters ----------
   // The gender of a student comes from the students table (name + roll number + campus)
@@ -226,9 +263,13 @@ export default function Attendance() {
       String(r.campus ?? "").trim().toLowerCase()
     ) || "";
 
-  const typeRows = rows.filter(
-    (r) => String(r.person_type || "student") === tab && inCampus(r) && (!isStudents || !gender || genderOfRow(r) === gender)
-  );
+const typeRows = rows.filter(
+  (r) =>
+    String(r.person_type || "student") === tab &&
+    inCampus(r) &&
+    (!isStudents || activeIds.has(String(r.student_id))) &&
+    (!isStudents || !gender || genderOfRow(r) === gender)
+);
   const classOptions = Array.from(new Set(typeRows.map((r) => String(r.grade ?? "").trim()).filter(Boolean))).sort((a, b) =>
     a.localeCompare(b, undefined, { numeric: true })
   );
@@ -236,7 +277,7 @@ export default function Attendance() {
   const scoped = typeRows.filter((r) => !isStudents || ((!cls || sameText(r.grade, cls)) && (!section || sameText(r.section, section))));
 
   // ---------- Top cards ----------
-  const peopleList = isStudents ? students : teachers;
+  const peopleList = isStudents ? activeStudents : teachers;
   const uniqueKeys = new Set(scoped.map((r) => String(r.roll_no || r.person_name))).size;
   const hasFilter = isStudents && (cls || section || gender);
   const total = hasFilter ? uniqueKeys : peopleList.filter(inCampus).length || uniqueKeys;
@@ -244,7 +285,12 @@ export default function Attendance() {
   // If only one day is chosen the cards show that day, otherwise today
   const cardDate = fromDate && (!toDate || fromDate === toDate) ? fromDate : today;
   const todayRows = scoped.filter((r) => r.date === cardDate);
-  const countOf = (s: string) => todayRows.filter((r) => sameText(r.status, s)).length;
+  const countOf = (s: string) =>
+  new Set(
+    todayRows
+      .filter((r) => sameText(r.status, s))
+      .map((r) => (isStudents ? String(r.student_id) : String(r.roll_no || r.person_name)))
+  ).size;
   const presentToday = countOf("Present");
   const absentToday = countOf("Absent");
   const lateToday = countOf("Late");
@@ -317,7 +363,7 @@ export default function Attendance() {
       const d = String(r.date || "");
       return (!fromDate || d >= fromDate) && (!toDate || d <= toDate);
     })
-    .filter((r) => !q || [r.person_name, r.roll_no, className(r.grade), r.section].some((v) => String(v ?? "").toLowerCase().includes(q)))
+    .filter((r) => !q || [r.person_name, isStudents ? regOfRow(r) : r.roll_no, className(r.grade), r.section].some((v) => String(v ?? "").toLowerCase().includes(q)))
     .sort((a, b) => {
       const da = String(a.date || "");
       const db = String(b.date || "");
@@ -328,67 +374,84 @@ export default function Attendance() {
   const safePage = Math.min(page, totalPages);
   const startIdx = (safePage - 1) * perPage;
   const pageRows = filtered.slice(startIdx, startIdx + perPage);
+  // Print par sab filtered records chhapte hain, warna sirf us page ke
+const rowsShown = printing ? filtered : pageRows;
+const rowStart = printing ? 0 : startIdx;
+function printRecords() {
+  setPrinting(true);
+  setTimeout(() => {
+    window.print();
+    setPrinting(false);
+  }, 150);
+}
   const pageNumbers: number[] = [];
   const firstPage = Math.max(1, Math.min(safePage - 2, totalPages - 4));
   for (let p = firstPage; p <= Math.min(totalPages, firstPage + 4); p++) pageNumbers.push(p);
 
   const headers = isStudents
-    ? ["Sr.#", "Student Name", "Roll No.", "Class", "Section", "Date", "Status", "Action"]
+    ? ["Sr.#", "Registration No.", "Student Name", "Class", "Section", "Date", "Status", "Action"]
     : ["Sr.#", "Teacher Name", "Employee ID", "Campus", "Date", "Status", "Action"];
 
+      const detailRows: [string, string][] = viewRow
+    ? isStudents
+      ? [
+          ["Student Name", viewRow.person_name || "-"],
+          ["Registration No", regOfRow(viewRow)],
+          ["Gender", genderOfRow(viewRow) || "-"],
+          ["Class", className(viewRow.grade)],
+          ["Section", viewRow.section || "-"],
+          ["Campus", viewRow.campus || "-"],
+          ["Date", fmtDate(String(viewRow.date || ""))],
+          ["Status", viewRow.status || "-"],
+          ["Marked At", viewRow.saved_at ? new Date(viewRow.saved_at).toLocaleString("en-GB") : "-"],
+        ]
+      : [
+          ["Teacher Name", viewRow.person_name || "-"],
+          ["Employee ID", String(viewRow.roll_no || "-")],
+          ["Campus", viewRow.campus || "-"],
+          ["Date", fmtDate(String(viewRow.date || ""))],
+          ["Status", viewRow.status || "-"],
+          ["Marked At", viewRow.saved_at ? new Date(viewRow.saved_at).toLocaleString("en-GB") : "-"],
+        ]
+    : [];
   return (
     <main className="flex flex-col gap-3 p-3">
-      {/* Top bar */}
-      <header className="flex h-10 items-center gap-4 print:hidden">
-        <div className={field + " flex max-w-xl flex-1 items-center gap-2 rounded-full bg-sky-50 py-2"}>
-          <Search className="size-4 text-muted" />
-          <input className="w-full bg-transparent outline-none" placeholder="Search here..." />
-        </div>
-        <div className="ml-auto flex items-center gap-4">
-          <Bell className="size-5 text-navy" />
-          <div className="flex items-center gap-2">
-            <div className="grid size-9 place-items-center rounded-full bg-navy text-white">
-              {(profile?.fullName || "A").trim()[0]?.toUpperCase()}
-            </div>
-            <div className="leading-tight">
-              <b className="text-sm text-navy">{profile?.fullName || "Admin"}</b>
-              <small className="block text-xs text-muted">{isAdmin ? "Administrator" : "Campus Staff"}</small>
-            </div>
-          </div>
-        </div>
-      </header>
 
-      {/* Title row */}
+
+           {/* Title row */}
       <section className="flex items-start justify-between gap-3">
         <div className="leading-tight">
-          <p className="text-xs font-medium text-brand">Academics / Attendance</p>
-          <h1 className="text-2xl font-bold text-navy">{isStudents ? "Students" : "Teachers"} Attendance</h1>
-          <p className="text-sm text-brand">Manage daily attendance for your {isStudents ? "students" : "teachers"}.</p>
+          
+          <h1 className="text-3xl font-bold text-navy">{isStudents ? "Students" : "Teachers"} Attendance</h1>
+          <p className="text-base text-brand">Manage daily attendance for your {isStudents ? "students" : "teachers"}.</p>
         </div>
         <div className="flex flex-col items-end gap-2.5 print:hidden">
-          <div className="flex items-center gap-4 text-[0.7rem] text-brand">
-            <span className="flex items-center gap-1.5"><Calendar className="size-4" />{now ? now.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" }) : ""}</span>
-            <span className="flex items-center gap-1.5"><Clock className="size-4" />{now ? now.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" }) : ""}</span>
+          <div className="flex items-center gap-4 text-sm text-brand">
+           <span className="flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-4 py-2 text-navy shadow-sm"><Calendar className="size-4 text-brand" />{now ? now.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" }) : ""}</span>
+            
             <label className="relative flex items-center gap-2 rounded-lg bg-violet-600 px-4 py-2 text-white shadow-sm">
               <Building2 className="size-4" />
-              {isAdmin ? (
-                <>
-                  <select className="min-w-36 cursor-pointer appearance-none bg-transparent pr-6 text-xs font-semibold text-white outline-none" value={campusSel} onChange={(e) => { setCampus(e.target.value); setPage(1); }}>
-                    <option value="" className="text-navy">All Campuses</option>
-                    {campusList.map((c) => <option key={c.name} value={c.name} className="text-navy">{c.name}</option>)}
-                  </select>
-                  <ChevronDown className="pointer-events-none absolute right-3 size-4" />
-                </>
-              ) : (
-                <span className="min-w-36 text-xs font-semibold">{myCampus}</span>
-              )}
+              <select className="min-w-36 cursor-pointer appearance-none bg-transparent pr-6 text-sm font-semibold text-white outline-none" value={campus || ""} onChange={(e) => { setCampus(e.target.value); setPage(1); }}>
+                <option value="" className="text-navy">All Campuses</option>
+                {campusList.map((c) => <option key={c.name} value={c.name} className="text-navy">{c.name}</option>)}
+              </select>
+              <ChevronDown className="pointer-events-none absolute right-3 size-4" />
             </label>
+            <Bell className="size-6 text-navy" />
+            <div className="flex items-center gap-2">
+              <div className="grid size-10 place-items-center rounded-full bg-navy text-white">
+                {(profile?.fullName || "A").trim()[0]?.toUpperCase()}
+              </div>
+              <div className="leading-tight">
+                <b className="text-base text-navy">{profile?.fullName || "Admin"}</b>
+                <small className="block text-sm text-muted">{isAdmin ? "Administrator" : "Campus Staff"}</small>
+              </div>
+            </div>
           </div>
           <div className="flex items-center gap-2">
-
             <label className={field + " flex items-center gap-2 py-2 text-navy"}>
               <UserRound className="size-4 text-brand" />
-              <select className="bg-transparent text-xs outline-none" value={gender} onChange={(e) => { setGender(e.target.value); setPage(1); }}>
+              <select className="bg-transparent text-sm outline-none" value={gender} onChange={(e) => { setGender(e.target.value); setPage(1); }}>
                 <option value="">All Genders</option>
                 <option value="Male">Male</option>
                 <option value="Female">Female</option>
@@ -397,7 +460,7 @@ export default function Attendance() {
             <div className="relative">
               <button type="button" onClick={() => setShowRange(!showRange)} className={field + " flex items-center gap-2 py-2 text-navy"}>
                 <Calendar className="size-4 text-brand" />
-                <span className="text-xs">
+                <span className="text-sm">
                   {fromDate || toDate ? `${fromDate ? fmtDate(fromDate) : "Start"} - ${toDate ? fmtDate(toDate) : "Any"}` : "Select dates"}
                 </span>
               </button>
@@ -405,7 +468,7 @@ export default function Attendance() {
                 <>
                   <div className="fixed inset-0 z-10" onClick={() => setShowRange(false)} />
                   <div className="absolute right-0 top-full z-20 mt-2 w-64 rounded-xl border border-slate-200 bg-white p-3 shadow-lg">
-                    <label className="mb-1 block text-[0.7rem] font-semibold text-navy">From</label>
+                    <label className="mb-1 block text-sm font-semibold text-navy">From</label>
                     <input
                       type="date"
                       aria-label="From date"
@@ -414,7 +477,7 @@ export default function Attendance() {
                       max={toDate || undefined}
                       onChange={(e) => { setFromDate(e.target.value); setPage(1); }}
                     />
-                    <label className="mb-1 block text-[0.7rem] font-semibold text-navy">To</label>
+                    <label className="mb-1 block text-sm font-semibold text-navy">To</label>
                     <input
                       type="date"
                       aria-label="To date"
@@ -424,29 +487,26 @@ export default function Attendance() {
                       onChange={(e) => { setToDate(e.target.value); setPage(1); }}
                     />
                     <div className="mt-3 flex items-center justify-between">
-                      <button type="button" onClick={() => { setFromDate(""); setToDate(""); setPage(1); }} className="text-xs font-semibold text-brand">Clear</button>
-                      <button type="button" onClick={() => setShowRange(false)} className="rounded-lg bg-blue-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-blue-700">Done</button>
+                      <button type="button" onClick={() => { setFromDate(""); setToDate(""); setPage(1); }} className="text-sm font-semibold text-brand">Clear</button>
+                      <button type="button" onClick={() => setShowRange(false)} className="rounded-lg bg-blue-600 px-4 py-1.5 text-sm font-semibold text-white hover:bg-blue-700">Done</button>
                     </div>
                   </div>
                 </>
               )}
             </div>
-            <button type="button" onClick={() => exportCsv(filtered)} className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-brand shadow-sm">
+            <button type="button" onClick={() => exportCsv(filtered)} className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-brand shadow-sm">
               <Download className="size-4" /> Export
             </button>
-            <Link href="/attendance/mark" className="flex items-center gap-2 rounded-lg bg-blue-600 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-700">
-
+            <Link href="/attendance/mark" className="flex items-center gap-2 rounded-lg bg-blue-600 px-3 py-2 text-sm font-semibold text-white hover:bg-blue-700">
               <CheckCircle2 className="size-4" /> Attendance Mark
             </Link>
-            <button type="button" onClick={() => window.print()} className="flex items-center gap-2 rounded-lg bg-brand px-3 py-2 text-xs font-semibold text-white hover:opacity-90">
-              <Printer className="size-4" /> Print
-            </button>
+            
           </div>
         </div>
       </section>
 
       {/* Tabs */}
-      <div className="flex w-fit overflow-hidden rounded-lg bg-sky-100 text-sm font-semibold print:hidden">
+      <div className="flex w-fit overflow-hidden rounded-lg bg-sky-100 text-base font-semibold print:hidden">
         <button type="button" onClick={() => { setTab("student"); setPage(1); }} className={"flex items-center gap-2 px-8 py-2 " + (isStudents ? "bg-blue-600 text-white" : "text-navy")}>
           <GraduationCap className="size-4" /> Students
         </button>
@@ -472,79 +532,64 @@ export default function Attendance() {
       {/* Top cards */}
       <section className="grid grid-cols-4 gap-3">
         {topStats.map((s) => (
-          <div key={s.title} className={"flex items-center gap-3 rounded-xl border p-3 " + s.box}>
+          <div key={s.title} className="flex items-center gap-4 rounded-xl bg-white p-4 shadow-sm">
             <div className={"grid size-12 shrink-0 place-items-center rounded-full " + s.circle}>
               <s.icon className="size-6" />
             </div>
             <div className="min-w-0 flex-1 leading-tight">
-              <h4 className={"text-sm font-semibold " + s.text}>{s.title}</h4>
-              <div className="text-2xl font-bold text-navy">{show(s.value.toLocaleString())}</div>
-              <small className={"text-xs " + s.text}>{s.note}</small>
+              <h4 className={"text-lg font-semibold " + s.text}>{s.title}</h4>
+              <div className="text-4xl font-bold text-navy">{show(s.value.toLocaleString())}</div>
+              <small className={"text-sm " + s.text}>{s.note}</small>
             </div>
-            <ChevronRight className={"size-4 " + s.text} />
+            
           </div>
         ))}
       </section>
 
-      <section className="grid grid-cols-[3fr_1fr] gap-3">
-        {/* Left: trend + records */}
-        <div className="flex flex-col gap-3">
-          <div className={card}>
+      {/* Attendance records (full width) */}
+      <section>
+          <div id="attendance-records" className={card}>
+  <style>{`
+@media print {
+  * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  body * { visibility: hidden; }
+  #attendance-records, #attendance-records * { visibility: visible; }
+  #attendance-records { position: absolute; left: 0; top: 0; width: 100%; box-shadow: none; }
+}`}</style>
             <div className="mb-2 flex items-center gap-3">
-              <h3 className="mr-auto flex items-center gap-2 text-base font-semibold text-navy"><BarChart3 className="size-5 text-brand" /> Attendance Trend</h3>
-              <span className="flex items-center gap-1 text-xs text-emerald-600"><i className="size-2.5 rounded-full bg-emerald-500" /> Present</span>
-              <span className="flex items-center gap-1 text-xs text-red-500"><i className="size-2.5 rounded-full bg-red-500" /> Absent</span>
-            </div>
-            <div className="flex gap-2">
-              <div className="flex h-32 flex-col-reverse justify-between text-[0.65rem] text-muted">
-                {axis.map((a) => <span key={a}>{a}</span>)}
-              </div>
-              <div className="flex flex-1 flex-col">
-                <div className="flex h-32 items-end justify-around gap-2 border-b border-l border-slate-200 px-2">
-                  {trend.map((t) => (
-                    <div key={t.label} className="flex h-full flex-1 items-end justify-center gap-1">
-                      <div className="w-full max-w-10 rounded-t bg-emerald-600" style={{ height: t.present + "%" }} title={"Present: " + t.present.toFixed(0) + "%"} />
-                      <div className="w-full max-w-10 rounded-t bg-red-500" style={{ height: t.absent + "%" }} title={"Absent: " + t.absent.toFixed(0) + "%"} />
-                    </div>
-                  ))}
-                </div>
-                <div className="mt-1 flex justify-around gap-2 px-2">
-                  {trend.map((t) => <span key={t.label} className="flex-1 text-center text-xs text-navy">{t.label}</span>)}
-                </div>
-              </div>
-            </div>
-            {!loading && rows.length === 0 && <p className="mt-2 text-center text-xs text-muted">No attendance records yet. The chart will fill in as attendance is marked.</p>}
-          </div>
-
-          <div className={card}>
-            <div className="mb-2 flex items-center gap-3">
-              <h3 className="mr-auto flex items-center gap-2 text-base font-semibold text-navy"><Users className="size-5 text-brand" /> Attendance Records</h3>
-              <div className={field + " flex w-72 items-center gap-2 print:hidden"}>
+              <h3 className="mr-auto flex items-center gap-2 text-base font-semibold text-navy"><Users className="size-5 text-brand" /> Attendance Records</h3>              <div className={field + " flex w-72 items-center gap-2 print:hidden"}>
                 <Search className="size-3.5 text-brand" />
-                <input className="w-full bg-transparent outline-none" placeholder="Search by Name, Roll No, or Class..." value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} />
+                <input className="w-full bg-transparent outline-none" placeholder="Search by Name, Registration No, or Class..." value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} />
               </div>
-              <button type="button" onClick={() => exportCsv(filtered)} className="flex items-center gap-2 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 print:hidden">
-                <Download className="size-4" /> Export
-              </button>
+             <button type="button" onClick={() => exportCsv(filtered)} className="flex items-center gap-2 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 print:hidden">
+  <Download className="size-4" /> Export
+</button>
+<button type="button" onClick={printRecords} className="flex items-center gap-2 rounded-lg bg-brand px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90 print:hidden">
+  <Printer className="size-4" /> Print
+</button>
             </div>
 
+<p className="mb-2 hidden text-xs text-muted print:block">
+  {campus || "All Campuses"} &bull; {fromDate || toDate ? `${fromDate ? fmtDate(fromDate) : "Start"} - ${toDate ? fmtDate(toDate) : "Any"}` : "Recent records"}
+</p>
             <table className="w-full text-left text-xs">
               <thead className="bg-blue-50">
-                <tr>{headers.map((h) => <th key={h} className="px-2 py-1.5 font-semibold text-brand">{h}</th>)}</tr>
+                <tr>{headers.map((h) => <th key={h} className={"px-2 py-1.5 font-semibold text-brand" + (h === "Action" ? " print:hidden" : "")}>{h}</th>)}</tr>
               </thead>
               <tbody>
                 {loading && <tr><td colSpan={headers.length} className="p-3 text-center text-muted">Loading...</td></tr>}
-                {!loading && pageRows.length === 0 && <tr><td colSpan={headers.length} className="p-3 text-center text-muted">No attendance records found.</td></tr>}
-                {pageRows.map((r, i) => (
+                {!loading && rowsShown.length === 0 && <tr><td colSpan={headers.length} className="p-3 text-center text-muted">No attendance records found.</td></tr>}
+                {rowsShown.map((r, i) => (
                   <tr key={r.id} className="border-b border-slate-100">
-                    <td className="px-2 py-1 text-navy">{startIdx + i + 1}</td>
-                    <td className="px-2 py-1">
-                      <div className="flex items-center gap-2">
+                    <td className="px-2 py-1 text-navy">{rowStart + i + 1}</td>
+  {isStudents && <td className="px-2 py-1 text-navy">{regOfRow(r)}</td>}
+  <td className="px-2 py-1 print:hidden">
+    <div className="flex items-center gap-2">
                         <span className="grid size-6 shrink-0 place-items-center rounded-full bg-blue-100 text-[0.6rem] font-semibold text-brand">{initials(r.person_name)}</span>
                         <span className="text-navy">{r.person_name || "-"}</span>
                       </div>
                     </td>
-                    <td className="px-2 py-1 text-navy">{r.roll_no || "-"}</td>
+                     {!isStudents && <td className="px-2 py-1 text-navy">{r.roll_no || "-"}</td>}
                     {isStudents ? (
                       <>
                         <td className="px-2 py-1 text-navy">{className(r.grade)}</td>
@@ -565,11 +610,11 @@ export default function Attendance() {
                     </td>
                     <td className="px-2 py-1">
                       <div className="flex items-center gap-1.5 print:hidden">
-                        <button type="button" title="View" className="grid size-6 place-items-center rounded-full bg-blue-50 text-brand hover:bg-blue-100"><Eye className="size-3.5" /></button>
+                        <button type="button" title="View" onClick={() => setViewRow(r)} className="grid size-6 place-items-center rounded-full bg-blue-50 text-brand hover:bg-blue-100"><Eye className="size-3.5" /></button>
                         <button
                           type="button"
-                          title={isRowLocked(r, now ? now.getTime() : Date.now()) ? "Locked" : "Edit status"}
-                          disabled={isRowLocked(r, now ? now.getTime() : Date.now())}
+                          title={!ownsCampus(r.campus) ? "View only (record of another campus)" : isRowLocked(r, now ? now.getTime() : Date.now()) ? "Locked" : "Edit status"}
+                          disabled={!ownsCampus(r.campus) || isRowLocked(r, now ? now.getTime() : Date.now())}
                           onClick={() => setEditingId(r.id)}
                           className="grid size-6 place-items-center rounded-full bg-blue-50 text-brand hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-40"
                         >
@@ -590,16 +635,17 @@ export default function Attendance() {
               </span>
               <div className="flex items-center gap-3">
                 <span>Rows per page</span>
-<input
-    type="number"
-    min={1}
-    max={1000}
-    aria-label="Rows per page"
-    className={field + " w-16 text-center"}
-    value={perPageInput}
-    onChange={(e) => { setPerPageInput(e.target.value); setPage(1); }}
-    onBlur={() => setPerPageInput(String(perPage))}
-  />
+<select
+      aria-label="Rows per page"
+      value={perPageInput}
+      onChange={(e) => { setPerPageInput(e.target.value); setPage(1); }}
+      className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs text-navy outline-none focus:border-blue-500"
+    >
+      <option value="10">10</option>
+      <option value="25">25</option>
+      <option value="50">50</option>
+      <option value="100">100</option>
+    </select>
                 <div className="flex items-center gap-1.5">
                   <button type="button" disabled={safePage <= 1} onClick={() => setPage(safePage - 1)} className="grid size-7 place-items-center rounded-md border border-slate-300 bg-white text-brand disabled:opacity-40"><ChevronLeft className="size-4" /></button>
                   {pageNumbers.map((p) => (
@@ -610,60 +656,33 @@ export default function Attendance() {
               </div>
             </div>
           </div>
-        </div>
-
-        {/* Right: by class + today's attendance */}
-        <div className="flex flex-col gap-3">
-          <div className={card}>
-            <h3 className="mb-2 flex items-center gap-2 text-base font-semibold text-navy">
-              <GraduationCap className="size-5 text-brand" /> {isStudents ? "Attendance by Class" : "Attendance by Campus"}
-            </h3>
-            <ul className="space-y-1.5 text-xs">
-              {!loading && groupRows.length === 0 && <li className="text-muted">No classes found.</li>}
-              {groupRows.map((g) => (
-                <li key={g.name} className="grid grid-cols-[4.5rem_1fr_2.5rem] items-center gap-2">
-                  <span className="truncate text-brand">{g.name}</span>
-                  <span className="h-2 overflow-hidden rounded-full bg-slate-200">
-                    <span className="block h-full rounded-full bg-blue-600" style={{ width: g.percent + "%" }} />
-                  </span>
-                  <span className="text-right text-navy">{g.n ? g.percent.toFixed(0) + "%" : "-"}</span>
-                </li>
+      </section>
+      {/* View attendance record */}
+      {viewRow && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-black/40 p-4" onClick={() => setViewRow(null)}>
+          <div className="w-full max-w-md rounded-xl bg-white p-4 shadow-xl" onClick={(e) => e.stopPropagation()}>
+            <div className="mb-3 flex items-center">
+              <h3 className="mr-auto text-sm font-semibold text-navy">Attendance Details</h3>
+              <button type="button" onClick={() => setViewRow(null)} aria-label="Close">
+                <X className="size-5 text-muted" />
+              </button>
+            </div>
+            <div className="flex flex-col text-xs">
+              {detailRows.map(([k, v]) => (
+                <div key={k} className="flex items-center justify-between gap-4 border-b border-slate-100 py-2 last:border-0">
+                  <span className="text-muted">{k}</span>
+                  {k === "Status" ? (
+                    <span className={"rounded-full px-3 py-0.5 font-medium " + statusClass(v)}>{v}</span>
+                  ) : (
+                    <b className="text-right text-navy">{v}</b>
+                  )}
+                </div>
               ))}
-            </ul>
-            <p className="mt-2 text-[0.65rem] text-muted">Last 30 days (Present + Late)</p>
-          </div>
-
-          <div className={card}>
-            <h3 className="mb-2 flex items-center gap-2 text-base font-semibold text-navy"><CalendarCheck className="size-5 text-brand" /> Today&apos;s Attendance</h3>
-            <div className="flex flex-col gap-2">
-              <Link href="/attendance/mark" className="flex items-center gap-3 rounded-xl border border-emerald-100 bg-emerald-50 p-2.5 hover:bg-emerald-100">
-                <span className="grid size-9 shrink-0 place-items-center rounded-full bg-emerald-500 text-white"><CalendarCheck className="size-5" /></span>
-                <div className="flex-1 leading-tight">
-                  <b className="block text-sm text-emerald-700">Present</b>
-                  <small className="text-xs text-emerald-700">Update daily attendance</small>
-                </div>
-                <b className="text-lg text-emerald-700">{show(String(presentToday))}</b>
-              </Link>
-              <Link href="/attendance/reports" className="flex items-center gap-3 rounded-xl border border-red-100 bg-red-50 p-2.5 hover:bg-red-100">
-                <span className="grid size-9 shrink-0 place-items-center rounded-full bg-red-500 text-white"><UserX className="size-5" /></span>
-                <div className="flex-1 leading-tight">
-                  <b className="block text-sm text-red-600">Absent</b>
-                  <small className="text-xs text-red-600">View detailed reports</small>
-                </div>
-                <b className="text-lg text-red-600">{show(String(absentToday))}</b>
-              </Link>
-              <Link href="/attendance/reports" className="flex items-center gap-3 rounded-xl border border-amber-100 bg-amber-50 p-2.5 hover:bg-amber-100">
-                <span className="grid size-9 shrink-0 place-items-center rounded-full bg-amber-500 text-white"><Timer className="size-5" /></span>
-                <div className="flex-1 leading-tight">
-                  <b className="block text-sm text-amber-700">Late</b>
-                  <small className="text-xs text-amber-700">View detailed attendances</small>
-                </div>
-                <b className="text-lg text-amber-700">{show(String(lateToday))}</b>
-              </Link>
             </div>
           </div>
         </div>
-      </section>
+      )}
+
     </main>
   );
 }

@@ -148,7 +148,7 @@ export default function AddExpense() {
         </Link>
         <div>
           <h1 className="text-xl font-bold text-navy">Add Expense</h1>
-          <p className="text-xs text-muted">Record a new expense entry for your school.</p>
+          <p className="text-xs text-slate-700">Record a new expense entry for your school.</p>
         </div>
       </section>
 
@@ -170,14 +170,14 @@ export default function AddExpense() {
             <div>
               <label className={label}>Amount *</label>
               <div className={field}>
-                <span className="text-muted">Rs.</span>
+                <span className="text-slate-700">Rs.</span>
                 <input type="number" min="0" className={input} placeholder="Enter amount" value={form.amount} onChange={(e) => update("amount", e.target.value)} />
               </div>
             </div>
             <div>
               <label className={label}>Payment Type *</label>
               <div className={field}>
-                <CreditCard className="size-3.5 text-muted" />
+                <CreditCard className="size-3.5 text-slate-700" />
                 <select className={input} value={form.payment_type} onChange={(e) => update("payment_type", e.target.value)}>
                   <option value="">Select payment type</option>
                   <option value="Cash">Cash</option>
@@ -190,14 +190,14 @@ export default function AddExpense() {
             <div>
               <label className={label}>Date *</label>
               <div className={field}>
-                <Calendar className="size-3.5 text-muted" />
+                <Calendar className="size-3.5 text-slate-700" />
                 <input type="date" className={input} value={form.expense_date} onChange={(e) => update("expense_date", e.target.value)} />
               </div>
             </div>
             <div className="col-span-2">
               <label className={label}>Campus *</label>
                             <div className={field + (isAdmin ? "" : " bg-slate-50")}>
-                <Building2 className="size-3.5 text-muted" />
+                <Building2 className="size-3.5 text-slate-700" />
                 {isAdmin ? (
                   <select className={input} value={form.campus} onChange={(e) => update("campus", e.target.value)}>
                     <option value="">Select campus</option>
@@ -220,21 +220,21 @@ export default function AddExpense() {
                   value={form.description}
                   onChange={(e) => update("description", e.target.value)}
                 />
-                <span className="absolute bottom-2 right-2 text-[0.6rem] text-muted">{form.description.length}/500</span>
+                <span className="absolute bottom-2 right-2 text-[0.6rem] text-slate-700">{form.description.length}/500</span>
               </div>
             </div>
             <div>
               <label className={label}>Receipt / Attachment (Optional)</label>
               <div className="flex h-24 flex-col items-center justify-center gap-1 rounded-lg border-2 border-dashed border-slate-300 text-center">
                 <Upload className="size-5 text-brand" />
-                <span className="text-[0.65rem] text-brand">Click to upload <span className="text-muted">or drag and drop</span></span>
-                <span className="text-[0.6rem] text-muted">PDF, JPG, PNG (Max 5MB)</span>
+                <span className="text-[0.65rem] text-brand">Click to upload <span className="text-slate-700">or drag and drop</span></span>
+                <span className="text-[0.6rem] text-slate-700">PDF, JPG, PNG (Max 5MB)</span>
               </div>
             </div>
             <div>
               <label className={label}>Added By</label>
               <div className={field + " bg-slate-50"}>
-                <User className="size-3.5 text-muted" />
+                <User className="size-3.5 text-slate-700" />
                                 <span className="text-navy">{profile?.fullName || "Admin"}</span>
               </div>
             </div>
@@ -261,13 +261,13 @@ export default function AddExpense() {
                 <Wallet className="size-6 text-brand" />
               </div>
               <div>
-                <span className="text-xs text-muted">Total Expenses (This Month)</span>
+                <span className="text-xs text-slate-700">Total Expenses (This Month)</span>
                 <div className="text-xl font-bold text-navy">{money(monthTotal)}</div>
                 {monthChange === null ? (
-                  <span className="text-xs text-muted">No data for last month</span>
+                  <span className="text-xs text-slate-700">No data for last month</span>
                 ) : (
                   <span className={"text-xs font-semibold " + (monthChange <= 0 ? "text-emerald-500" : "text-pinky")}>
-                    {monthChange >= 0 ? "↑" : "↓"} {Math.abs(monthChange).toFixed(0)}% <span className="font-normal text-muted">vs last month</span>
+                    {monthChange >= 0 ? "↑" : "↓"} {Math.abs(monthChange).toFixed(0)}% <span className="font-normal text-slate-700">vs last month</span>
                   </span>
                 )}
               </div>
@@ -283,7 +283,7 @@ export default function AddExpense() {
                 ["Total Categories", String(categories.length)],
               ].map(([k, v]) => (
                 <div key={k} className="flex justify-between border-b border-slate-100 py-2 last:border-0">
-                  <span className="text-muted">{k}</span>
+                  <span className="text-slate-700">{k}</span>
                   <b className="text-navy">{v}</b>
                 </div>
               ))}
@@ -305,7 +305,7 @@ export default function AddExpense() {
               </thead>
               <tbody>
                 {recent.length === 0 && (
-                  <tr><td colSpan={4} className="p-3 text-center text-muted">No expenses yet.</td></tr>
+                  <tr><td colSpan={4} className="p-3 text-center text-slate-700">No expenses yet.</td></tr>
                 )}
                 {recent.map((e) => (
                   <tr key={e.id} className="border-b border-slate-100">

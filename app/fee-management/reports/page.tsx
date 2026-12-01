@@ -18,10 +18,15 @@ import {
   CalendarDays,
   ClipboardList,
   CreditCard,
+  Eye,
+  EyeOff,
 } from "lucide-react";
 import { campuses } from "@/components/campusData";
+import { pendingMonthNames } from "@/components/feeRegister";
 import { supabase } from "@/components/supabaseClient";
 import { GRADES, normGrade } from "@/components/gradeData";
+import { useProfile } from "@/components/profileContext";
+import DailyCollection from "@/components/DailyCollection";
 
 const campusList = campuses.filter((c) => !/^\s*all\b/i.test(c.name));
 const card = "rounded-xl bg-white p-4 shadow-sm";
@@ -91,10 +96,12 @@ const studentKey = (r: any) =>
 interface Filters {
   campus: string;
   cls: string;
+  section: string;
   from: string;
   to: string;
   type: string;
   status: string;
+  amounts: string; // "Show" or "Hide": whether the amount columns are in the preview and in the downloads
 }
 
 export default function FeeReports() {
@@ -102,7 +109,7 @@ export default function FeeReports() {
   const today = new Date();
   const first = toISO(new Date(today.getFullYear(), today.getMonth(), 1));
   const last = toISO(new Date(today.getFullYear(), today.getMonth() + 1, 0));
-  const initial: Filters = { campus: "", cls: "", from: first, to: last, type: REPORT_TYPES[0], status: "" };
+  const initial: Filters = { campus: "", cls: "", section: "", from: first, to: last, type: REPORT_TYPES[0], status: "", amounts: "Show" };
 
   const [fees, setFees] = useState<any[]>([]);
   const [students, setStudents] = useState<any[]>([]);
@@ -110,6 +117,19 @@ export default function FeeReports() {
   const [draft, setDraft] = useState<Filters>(initial);
   const [applied, setApplied] = useState<Filters>(initial);
   const [page, setPage] = useState(1);
+
+  // the Daily Fee Collection section is hidden until this button is switched on
+  const [showDaily, setShowDaily] = useState(false);
+
+  // a campus user starts on their own campus (they can still choose other campuses to view)
+  const { isAdmin, campus: myCampus } = useProfile();
+  const [campusReady, setCampusReady] = useState(false);
+  useEffect(() => {
+    if (campusReady || isAdmin || !myCampus) return;
+    setDraft((d) => ({ ...d, campus: myCampus }));
+    setApplied((a) => ({ ...a, campus: myCampus }));
+    setCampusReady(true);
+  }, [campusReady, isAdmin, myCampus]);
 
   useEffect(() => {
     async function load() {
@@ -134,6 +154,7 @@ export default function FeeReports() {
     return (
       (!f.campus || sameText(r.campus, f.campus)) &&
       (!f.cls || normGrade(r.grade) === f.cls) &&
+      (!f.section || sameText(findSection(r), f.section)) &&
       (f.type !== "Pending Fees Report" || pendingOf(r) > 0) &&
       (!f.status || recStatus(r) === f.status) &&
       (!d || (d >= from && d <= to))
@@ -157,18 +178,37 @@ export default function FeeReports() {
   const cur = stats(rows);
   const prev = stats(prevRows);
 
-  function findSection(r: any) {
-    const st =
+  function findStudent(r: any) {
+    return (
       students.find((s) => r.student_id && String(s.id) === String(r.student_id)) ||
-      students.find((s) => r.student_name && sameText(s.name ?? s.full_name ?? s.student_name, r.student_name));
-    return String(st?.section ?? "").trim();
+      students.find((s) => r.student_name && sameText(s.name ?? s.full_name ?? s.student_name, r.student_name))
+    );
   }
+  function findSection(r: any) {
+    return String(findStudent(r)?.section ?? "").trim();
+  }
+  // campus of the student: from the fee record, otherwise from the student record
+  function findCampus(r: any) {
+    return String(r.campus || findStudent(r)?.campus || "").trim();
+  }
+
+  // sections that really exist in the chosen campus and class
+  const sectionOptions = Array.from(
+    new Set(
+      students
+        .filter((s) => (!draft.campus || sameText(s.campus, draft.campus)) && (!draft.cls || normGrade(s.grade) === draft.cls))
+        .map((s) => String(s.section ?? "").trim())
+        .filter(Boolean)
+    )
+  ).sort();
 
   // ---------- Preview table ----------
   interface Line {
     key: string;
     label: string;
     cls: string;
+    campus: string;
+    months: string; // names of the pending months, e.g. "Oct, Nov"
     total: number;
     paid: number;
     pending: number;
@@ -177,6 +217,10 @@ export default function FeeReports() {
   let lines: Line[] = [];
   let labelHead = "Student Name";
   let classHead = "Class";
+  // student reports show the campus too; the Class-wise and Fee Type reports have no single campus
+  const showCampus = applied.type !== "Class-wise Report" && applied.type !== "Fee Type Report";
+  // the "Amount Columns" filter: Hide removes Total Fee, Paid Amount and Pending Amount everywhere (preview, CSV, PDF)
+  const showAmounts = applied.amounts !== "Hide";
 
   if (applied.type === "Class-wise Report" || applied.type === "Fee Type Report") {
     const byClass = applied.type === "Class-wise Report";
@@ -203,6 +247,8 @@ export default function FeeReports() {
           key: k,
           label: k,
           cls: String(c.count),
+          campus: "",
+          months: "",
           total: c.total,
           paid: c.paid,
           pending,
@@ -211,13 +257,14 @@ export default function FeeReports() {
       });
   } else {
     // One row per student: all fee records of the same student are added together
-    const map = new Map<string, { first: any; total: number; paid: number; pending: number }>();
+    const map = new Map<string, { first: any; total: number; paid: number; pending: number; recs: any[] }>();
     rows.forEach((r) => {
       const k = studentKey(r);
-      const c = map.get(k) || { first: r, total: 0, paid: 0, pending: 0 };
+      const c = map.get(k) || { first: r, total: 0, paid: 0, pending: 0, recs: [] as any[] };
       c.total += amountOf(r);
       c.paid += paidOf(r);
       c.pending += pendingOf(r);
+      c.recs.push(r);
       map.set(k, c);
     });
     lines = Array.from(map.entries())
@@ -228,6 +275,8 @@ export default function FeeReports() {
           key: k,
           label: String(c.first.student_name || "-"),
           cls: g ? `${g}${sec ? " - " + sec : ""}` : "-",
+          campus: findCampus(c.first) || "-",
+          months: pendingMonthNames(c.recs),
           total: c.total,
           paid: c.paid,
           pending: c.pending,
@@ -237,6 +286,9 @@ export default function FeeReports() {
       .sort((a, b) => a.label.localeCompare(b.label));
   }
 
+  // the column headings (labelHead and classHead are final only after the report type was handled above)
+  const heads = ["#", labelHead, classHead, ...(showCampus ? ["Campus", "Pending Months"] : []), ...(showAmounts ? ["Total Fee", "Paid Amount", "Pending Amount"] : []), "Status"];
+
   const totalPages = Math.max(1, Math.ceil(lines.length / PAGE_SIZE));
   const currentPage = Math.min(page, totalPages);
   const pageLines = lines.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
@@ -245,9 +297,10 @@ export default function FeeReports() {
   function downloadCSV() {
     if (lines.length === 0) return alert("There is nothing to download.");
     const q = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
-    const header = ["#", labelHead, classHead, "Total Fee", "Paid Amount", "Pending Amount", "Status"];
-    const body = lines.map((l, i) => [i + 1, l.label, l.cls, l.total, l.paid, l.pending, l.status].map(q).join(","));
-    const blob = new Blob([[header.map(q).join(","), ...body].join("\n")], { type: "text/csv;charset=utf-8;" });
+    const body = lines.map((l, i) =>
+      [i + 1, l.label, l.cls, ...(showCampus ? [l.campus, l.months] : []), ...(showAmounts ? [l.total, l.paid, l.pending] : []), l.status].map(q).join(",")
+    );
+    const blob = new Blob([[heads.map(q).join(","), ...body].join("\n")], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
@@ -270,11 +323,11 @@ export default function FeeReports() {
       th,td{border:1px solid #999;padding:6px;text-align:left}th{background:#e8f0ff}
     </style></head><body>
       <h1>Muslim Model High School Pattoki</h1><h3>${esc(applied.type)}</h3>
-      <p>${esc(applied.campus || "All Campuses")} | ${esc(applied.cls || "All Classes")}| ${esc(applied.from)} to ${esc(applied.to)} | ${esc(applied.status || "All Status")}</p>
-      <div class="s"><div>Total Collected<b>${money(cur.collected)}</b></div><div>Total Pending<b>${money(cur.pending)}</b></div>
+      <p>${esc(applied.campus || "All Campuses")} | ${esc(applied.cls || "All Classes")} | ${esc(applied.section ? "Section " + applied.section : "All Sections")} | ${esc(applied.from)} to ${esc(applied.to)} | ${esc(applied.status || "All Status")}</p>
+      <div class="s">${showAmounts ? `<div>Total Collected<b>${money(cur.collected)}</b></div><div>Total Pending<b>${money(cur.pending)}</b></div>` : ""}
       <div>Total Students<b>${cur.students}</b></div><div>Installments<b>${cur.installments} (Paid ${cur.paid}, Pending ${cur.installments - cur.paid})</b></div></div>
-      <table><tr><th>#</th><th>${labelHead}</th><th>${classHead}</th><th>Total Fee</th><th>Paid</th><th>Pending</th><th>Status</th></tr>
-      ${lines.map((l, i) => `<tr><td>${i + 1}</td><td>${esc(l.label)}</td><td>${esc(l.cls)}</td><td>${money(l.total)}</td><td>${money(l.paid)}</td><td>${money(l.pending)}</td><td>${l.status}</td></tr>`).join("")}
+      <table><tr>${heads.map((h) => `<th>${esc(h)}</th>`).join("")}</tr>
+      ${lines.map((l, i) => `<tr><td>${i + 1}</td><td>${esc(l.label)}</td><td>${esc(l.cls)}</td>${showCampus ? `<td>${esc(l.campus)}</td><td>${esc(l.months)}</td>` : ""}${showAmounts ? `<td>${money(l.total)}</td><td>${money(l.paid)}</td><td>${money(l.pending)}</td>` : ""}<td>${l.status}</td></tr>`).join("")}
       </table></body></html>`);
     w.document.close();
     w.focus();
@@ -315,19 +368,36 @@ export default function FeeReports() {
             <p className="text-sm text-brand">View and download fee-related reports.</p>
           </div>
         </div>
-        <Link href="/fee-management" className="flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm text-navy shadow-sm">
-          <ArrowLeft className="size-4" /> Back to Fee Management
-        </Link>
+        <div className="flex items-center gap-3">
+          {/* switch: shows or hides the whole Daily Fee Collection section */}
+          <button
+            type="button"
+            onClick={() => setShowDaily((v) => !v)}
+            aria-pressed={showDaily}
+            className={
+              "flex items-center gap-2 whitespace-nowrap rounded-lg border px-4 py-2.5 text-sm shadow-sm transition " +
+              (showDaily ? "border-brand bg-brand text-white" : "border-slate-300 bg-white text-navy hover:bg-blue-50")
+            }
+          >
+            {showDaily ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+            {showDaily ? "Hide Daily Collection" : "Show Daily Collection"}
+          </button>
+          <Link href="/fee-management" className="flex items-center gap-2 whitespace-nowrap rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm text-navy shadow-sm">
+            <ArrowLeft className="size-4" /> Back to Fee Management
+          </Link>
+        </div>
       </section>
+
+      {showDaily && <DailyCollection />}
 
       {/* Filters */}
       <section className={card}>
-        <div className="grid grid-cols-[1fr_1fr_1.3fr] gap-4">
+        <div className="grid grid-cols-[1fr_1fr_1fr_1.3fr] gap-4">
           <div>
             <label className="mb-1 block text-xs font-medium text-navy">Campus</label>
             <div className={box}>
               <Building2 className="size-4 text-brand" />
-              <select className="w-full bg-transparent outline-none" value={draft.campus} onChange={(e) => setDraft({ ...draft, campus: e.target.value })}>
+              <select className="w-full bg-transparent outline-none" value={draft.campus} onChange={(e) => setDraft({ ...draft, campus: e.target.value, section: "" })}>
                 <option value="">All Campuses</option>
                 {campusList.map((c) => <option key={c.name} value={c.name}>{c.name}</option>)}
               </select>
@@ -337,9 +407,19 @@ export default function FeeReports() {
             <label className="mb-1 block text-xs font-medium text-navy">Class</label>
             <div className={box}>
               <GraduationCap className="size-4 text-brand" />
-              <select className="w-full bg-transparent outline-none" value={draft.cls} onChange={(e) => setDraft({ ...draft, cls: e.target.value })}>
+              <select className="w-full bg-transparent outline-none" value={draft.cls} onChange={(e) => setDraft({ ...draft, cls: e.target.value, section: "" })}>
                 <option value="">All Classes</option>
                 {GRADES.map((g) => <option key={g} value={g}>{g}</option>)}
+              </select>
+            </div>
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-medium text-navy">Section</label>
+            <div className={box}>
+              <Users className="size-4 text-brand" />
+              <select className="w-full bg-transparent outline-none" value={draft.section} onChange={(e) => setDraft({ ...draft, section: e.target.value })}>
+                <option value="">All Sections</option>
+                {sectionOptions.map((x) => <option key={x} value={x}>{x}</option>)}
               </select>
             </div>
           </div>
@@ -354,7 +434,7 @@ export default function FeeReports() {
           </div>
         </div>
 
-        <div className="mt-4 grid grid-cols-[1.3fr_1.1fr_auto] items-end gap-4">
+        <div className="mt-4 grid grid-cols-[1.3fr_1.1fr_1fr_auto] items-end gap-4">
           <div>
             <label className="mb-1 block text-xs font-medium text-navy">Report Type</label>
             <div className={box}>
@@ -373,6 +453,16 @@ export default function FeeReports() {
                 <option value="Paid">Paid</option>
                 <option value="Partial">Partial</option>
                 <option value="Pending">Pending</option>
+              </select>
+            </div>
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-medium text-navy">Amount Columns</label>
+            <div className={box}>
+              <Wallet className="size-4 text-brand" />
+              <select className="w-full bg-transparent outline-none" value={draft.amounts} onChange={(e) => setDraft({ ...draft, amounts: e.target.value })}>
+                <option value="Show">Show amounts</option>
+                <option value="Hide">Hide amounts</option>
               </select>
             </div>
           </div>
@@ -414,24 +504,26 @@ export default function FeeReports() {
         <table className="w-full text-left text-sm">
           <thead className="bg-blue-50">
             <tr>
-              {["#", labelHead, classHead, "Total Fee", "Paid Amount", "Pending Amount", "Status"].map((h) => (
+              {heads.map((h) => (
                 <th key={h} className="px-3 py-2 text-xs font-medium text-brand">{h}</th>
               ))}
             </tr>
           </thead>
           <tbody>
-            {loading && <tr><td colSpan={7} className="p-5 text-center text-muted">Loading...</td></tr>}
+            {loading && <tr><td colSpan={heads.length} className="p-5 text-center text-muted">Loading...</td></tr>}
             {!loading && pageLines.length === 0 && (
-              <tr><td colSpan={7} className="p-5 text-center text-muted">No fee records found for these options. Records are matched by their due date.</td></tr>
+              <tr><td colSpan={heads.length} className="p-5 text-center text-muted">No fee records found for these options. Records are matched by their due date.</td></tr>
             )}
             {pageLines.map((l, i) => (
               <tr key={l.key + i} className="border-b border-slate-100">
                 <td className="px-3 py-2.5 text-navy">{(currentPage - 1) * PAGE_SIZE + i + 1}</td>
                 <td className="px-3 py-2.5 text-navy">{l.label}</td>
                 <td className="px-3 py-2.5 text-navy">{l.cls}</td>
-                <td className="px-3 py-2.5 text-navy">{money(l.total)}</td>
-                <td className="px-3 py-2.5 text-navy">{money(l.paid)}</td>
-                <td className="px-3 py-2.5 text-navy">{money(l.pending)}</td>
+                {showCampus && <td className="px-3 py-2.5 text-navy">{l.campus}</td>}
+                {showCampus && <td className="px-3 py-2.5 text-navy">{l.months}</td>}
+                {showAmounts && <td className="px-3 py-2.5 text-navy">{money(l.total)}</td>}
+                {showAmounts && <td className="px-3 py-2.5 text-navy">{money(l.paid)}</td>}
+                {showAmounts && <td className="px-3 py-2.5 text-navy">{money(l.pending)}</td>}
                 <td className="px-3 py-2.5">
                   <span className={"rounded-full px-4 py-1 text-xs font-medium " + statusClass(l.status)}>{l.status}</span>
                 </td>

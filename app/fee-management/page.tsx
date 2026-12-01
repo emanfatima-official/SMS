@@ -26,6 +26,7 @@ import {
   Send,
   GraduationCap,
   MessageSquare,
+  Lock,
 } from "lucide-react";
 import { campuses } from "@/components/campusData";
 import { supabase } from "@/components/supabaseClient";
@@ -116,6 +117,21 @@ const pendingOf = (r: any) => Math.max(0, Number(r.amount || 0) - Number(r.paid_
 // Paid / unpaid students are counted from Registration, Monthly and Examination fees only
 const isCore = (r: any) => String(r.fee_type || "") !== "Other Charges";
 
+// the database returns at most 1000 rows per request, so read the table page by page
+async function readAll(table: string): Promise<any[]> {
+  const out: any[] = [];
+  for (let p = 0; p < 100; p++) {
+    const { data, error } = await supabase.from(table).select("*").order("id").range(p * 1000, p * 1000 + 999);
+    if (error) {
+      console.log(error);
+      break;
+    }
+    out.push(...(data || []));
+    if (!data || data.length < 1000) break;
+  }
+  return out;
+}
+
 function RangeSelect({ value, onChange }: { value: number; onChange: (n: number) => void }) {
   return (
     <select className={field} value={value} onChange={(e) => onChange(Number(e.target.value))}>
@@ -138,10 +154,17 @@ export default function FeeManagement() {
   const [fees, setFees] = useState<any[]>([]);
   const [students, setStudents] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
-    // who is logged in: the admin sees every campus, a campus user sees only their own campus
+
+  // who is logged in: the admin sees every campus.
+  // A campus user starts on their own campus, can look at the other campuses (view only),
+  // and can collect the fee of a student of any campus (Collect Fee page).
   const { profile, isAdmin, campus: myCampus } = useProfile();
-  const [campusSel, setCampusSel] = useState("");
-  const campus = isAdmin ? campusSel : myCampus;
+  // null = nothing picked yet, so the default is used (admin: All Campuses, campus user: own campus)
+  const [campusSel, setCampusSel] = useState<string | null>(null);
+  const campus = campusSel ?? (isAdmin ? "" : myCampus);
+  // true while a campus user is looking at other campuses (or All Campuses)
+  const viewingOthers = !isAdmin && !sameText(campus, myCampus);
+
   const [chartRange, setChartRange] = useState(6);
   const [classRange, setClassRange] = useState(6);
   const [now, setNow] = useState<Date | null>(null);
@@ -161,25 +184,17 @@ export default function FeeManagement() {
   const [sentList, setSentList] = useState<Recipient[]>([]);
   const [sentText, setSentText] = useState("");
 
-    useEffect(() => {
+  // every user receives the data of ALL campuses (campus users get view only on the others)
+  useEffect(() => {
     // wait until we know who is logged in
     if (!isAdmin && !myCampus) return;
     async function load() {
-      let fq = supabase.from("student_fees").select("*");
-      let sq = supabase.from("students").select("*");
-      // a campus user only receives the data of their own campus
-      if (!isAdmin) {
-        fq = fq.ilike("campus", myCampus);
-        sq = sq.ilike("campus", myCampus);
-      }
-      const [f, s] = await Promise.all([fq, sq]);
-      if (f.error) console.log(f.error);
-      setFees(((f.data || []) as any[]).filter((r) => isAdmin || sameText(r.campus, myCampus)));
-      setStudents(((s.data || []) as any[]).filter((r) => isAdmin || sameText(r.campus, myCampus)));
+      const [f, s] = await Promise.all([readAll("student_fees"), readAll("students")]);
+      setFees(f);
+      setStudents(s);
       setLoading(false);
     }
     load();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isAdmin, myCampus]);
 
   useEffect(() => {
@@ -307,10 +322,11 @@ export default function FeeManagement() {
     soon.setDate(soon.getDate() + 3);
     const soonISO = toISO(soon);
     const map = new Map<string, Recipient>();
+    // a campus user can send reminders only to the students of their own campus
+    const reminderCampus = isAdmin ? remCampus : myCampus;
     fees.forEach((r) => {
       const pend = pendingOf(r);
       if (pend <= 0) return;
-            const reminderCampus = isAdmin ? remCampus : myCampus;
       if (reminderCampus && !sameText(r.campus, reminderCampus)) return;
       if (remClass && normGrade(r.grade) !== remClass) return;
       const due = String(r.due_date || "").slice(0, 10);
@@ -335,7 +351,7 @@ export default function FeeManagement() {
 
   function openReminder() {
     setRemStep("form");
-    setRemCampus(campus);
+    setRemCampus(isAdmin ? campus : myCampus);
     setRemClass("");
     setRemType("due");
     setRemTemplate("Payment Reminder - Due Soon");
@@ -365,7 +381,7 @@ export default function FeeManagement() {
     setRemBusy(true);
     const channels = [viaSms && "SMS", viaEmail && "Email", viaWa && "WhatsApp"].filter(Boolean).join(", ");
     const { error } = await supabase.from("fee_reminders").insert({
-            campus: (isAdmin ? remCampus : myCampus) || "All Campuses",
+      campus: (isAdmin ? remCampus : myCampus) || "All Campuses",
       grade: remClass || "All Classes",
       reminder_type: remType === "due" ? "Due Soon" : remType === "overdue" ? "Overdue" : "Custom",
       message: remMessage.trim(),
@@ -384,105 +400,99 @@ export default function FeeManagement() {
   }
 
   const quick = [
-    { name: "Collect Fee", note: "Record and manage fee payments.", icon: FileText, href: "/fee-management/collect", box: "#eaf4ff", iconBox: "#1a6dff" },
+    { name: "Collect Fee", note: "Record and manage fee payments (any campus).", icon: FileText, href: "/fee-management/collect", box: "#eaf4ff", iconBox: "#1a6dff" },
     { name: "Send Payment Reminders", note: "Send WhatsApp/SMS reminders to unpaid students.", icon: MessageCircle, onClick: openReminder, box: "#e8f8ef", iconBox: "#12a150" },
     { name: "Fee Reports", note: "View detailed fee reports and summaries.", icon: Plus, href: "/fee-management/reports", box: "#f1ecff", iconBox: "#6d3df0" },
     { name: "Get Challan", note: "Generate fee challan for selected student.", icon: Receipt, href: "/fee-management/challan", box: "#fff4e0", iconBox: "#f5a623" },
     { name: "Student Fee Status", note: "Check fee status by student ID.", icon: UserRound, href: "/fee-management/status", box: "#eaf4ff", iconBox: "#1a8cff" },
-    { name: "Fee Structure", note: "Set class-wise monthly fee, registration and annual charges.", icon: Settings, href: "/fee-management/structure", box: "#e6fbff", iconBox: "#06b6d4" },
+    { name: "Fee Collections", note: "See who collected each fee and at which campus.", icon: Users, href: "/fee-management/collection", box: "#fdecf4", iconBox: "#ec4899" },
+    { name: "Fee Structure", note: isAdmin ? "Set class-wise monthly fee, registration and annual charges." : "View the class-wise fees (only the owner can change them).", icon: Settings, href: "/fee-management/structure", box: "#e6fbff", iconBox: "#06b6d4" },
   ];
 
   return (
     <main className="flex min-h-screen flex-col bg-[#f5f8ff]">
-      {/* Top bar */}
-      <div className="px-6 pt-4">
-        <header className="flex h-12 items-center gap-4">
-          <div className={field + " flex max-w-xl flex-1 items-center gap-2 rounded-full bg-sky-50 py-2"}>
-            <Search className="size-4 text-brand" />
-            <input className="w-full bg-transparent outline-none" placeholder="Search here..." />
-          </div>
-          <div className="ml-auto flex items-center gap-4">
-            <div className="relative">
-              <Bell className="size-5 text-brand" />
-              {unpaidStudents > 0 && (
-                <span className="absolute -right-2 -top-2 grid size-4 place-items-center rounded-full bg-red-500 text-[0.55rem] font-semibold text-white">
-                  {unpaidStudents > 99 ? "99+" : unpaidStudents}
-                </span>
-              )}
-            </div>
-            <div className="flex items-center gap-2">
-                            <div className="grid size-9 place-items-center rounded-full bg-navy text-sm text-white">
-                {(profile?.fullName || "A").trim()[0]?.toUpperCase()}
-              </div>
-              <div className="leading-tight">
-                <b className="text-sm text-navy">{profile?.fullName || "Admin"}</b>
-                <small className="block text-[0.7rem] text-muted">{isAdmin ? "Administrator" : "Campus Staff"}</small>
-              </div>
-            </div>
-          </div>
-        </header>
-      </div>
+      
 
-      <div className="flex flex-col gap-3.5 px-6 pb-6 pt-3">
+            <div className="flex flex-col gap-3.5 px-6 pb-6 pt-4">
         {/* Title row */}
         <section className="flex items-start justify-between gap-3">
           <div>
             <h1 className="text-3xl font-bold text-navy">Fee Management</h1>
             <p className="text-sm text-brand">Manage student fees, view payment status and track collections.</p>
           </div>
-          <div className="flex items-center gap-4 text-xs text-muted">
-            <span className="flex items-center gap-1.5">
+                    <div className="flex flex-col items-end gap-2.5">
+          <div className="flex items-center gap-2">
+            <div className="grid size-9 place-items-center rounded-full bg-navy text-sm text-white">
+              {(profile?.fullName || "A").trim()[0]?.toUpperCase()}
+            </div>
+            <div className="leading-tight">
+              <b className="text-sm text-navy">{profile?.fullName || "Admin"}</b>
+              <small className="block text-[0.7rem] text-slate-700">{isAdmin ? "Administrator" : "Campus Staff"}</small>
+            </div>
+          </div>
+                    <div className="flex items-center gap-2 text-xs text-slate-700">
+                        <span className="flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-navy shadow-sm">
               <Calendar className="size-4 text-brand" />
               {now ? now.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" }) : ""}
             </span>
-            <span className="flex items-center gap-1.5">
+            <span className="flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-navy shadow-sm">
               <Clock className="size-4 text-brand" />
               {now ? now.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" }) : ""}
             </span>
-                        <label className="flex items-center gap-1 rounded-lg bg-violet-600 px-3 py-1.5 text-white">
+            {/* every user gets the dropdown; a campus user starts on their own campus */}
+            <label className="flex items-center gap-1 rounded-lg bg-violet-600 px-3 py-1.5 text-white">
               <Building2 className="size-4" />
-              {isAdmin ? (
-                <select className="bg-transparent text-xs font-medium outline-none" value={campusSel} onChange={(e) => setCampusSel(e.target.value)}>
-                  <option value="" className="text-black">All Campuses</option>
-                  {campusList.map((c) => <option key={c.name} value={c.name} className="text-black">{c.name}</option>)}
-                </select>
-              ) : (
-                <span className="text-xs font-medium">{myCampus}</span>
-              )}
+              <select className="bg-transparent text-xs font-medium outline-none" value={campus} onChange={(e) => setCampusSel(e.target.value)}>
+                <option value="" className="text-black">All Campuses</option>
+                               {campusList.map((c) => <option key={c.name} value={c.name} className="text-black">{c.name}</option>)}
+              </select>
             </label>
+          </div>
           </div>
         </section>
 
-        <section className="grid grid-cols-[3.25fr_1fr] items-start gap-3.5">
+        {viewingOthers && (
+          <section className="flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+            <Lock className="size-4 shrink-0" />
+            <span>
+              You are viewing {campus ? <b>{campus}</b> : <b>all campuses</b>}. You can only view the data of other campuses.
+              You can still collect the fee of a student of any campus from <b>Collect Fee</b>. Other fee work (reminders, new fee records) is done only for <b>{myCampus}</b>.
+            </span>
+          </section>
+        )}
+
+        <section className="grid grid-cols-[3.25fr_1fr] items-stretch gap-3.5">
           {/* Left: stats + charts */}
           <div className="flex flex-col gap-3.5">
             <div className="grid grid-cols-4 gap-3.5">
               {topStats.map((s) => {
-                const g = growth(s.series);
+                                const g = growth(s.series);
+                const len = s.value.length;
+                const valueSize = len <= 12 ? "text-[1.2rem]" : len <= 15 ? "text-[1.05rem]" : len <= 18 ? "text-[0.9rem]" : "text-[0.8rem]";
                 return (
                   <div
                     key={s.title}
-                    className="rounded-xl border px-3.5 py-3 shadow-[0_2px_10px_rgba(26,109,255,0.08)]"
+                    className="rounded-xl border px-3 py-2 shadow-[0_2px_10px_rgba(26,109,255,0.08)]"
                     style={{ background: `linear-gradient(180deg, #ffffff 45%, ${s.tint} 100%)`, borderColor: s.color + "33" }}
                   >
                     <div className="flex items-center gap-3">
-                      <div className="grid size-12 shrink-0 place-items-center rounded-full text-white" style={{ background: s.bg }}>
-                        <s.icon className="size-6" />
+                      <div className="grid size-10 shrink-0 place-items-center rounded-full text-white" style={{ background: s.bg }}>
+                        <s.icon className="size-5" />
                       </div>
                       <div className="min-w-0 flex-1">
-                        <h4 className="text-[0.8rem] font-semibold text-navy">{s.title}</h4>
-                        <div className="break-words text-[1.2rem] font-bold leading-tight text-navy">{s.value}</div>
+                        <h4 className="whitespace-nowrap text-[0.8rem] font-semibold text-navy">{s.title}</h4>
+                        <div className={"whitespace-nowrap font-bold leading-tight text-navy " + valueSize}>{s.value}</div>
                       </div>
                     </div>
                     <div className="mt-1.5 text-[0.72rem]">
                       {g === null ? (
-                        <span className="text-muted">No previous month data</span>
+                        <span className="text-slate-700">No previous month data</span>
                       ) : (
                         <>
                           <span className={"font-semibold " + (g >= 0 ? "text-emerald-600" : "text-red-500")}>
                             {g >= 0 ? "↑ +" : "↓ -"}{Math.abs(g).toFixed(0)}%
                           </span>{" "}
-                          <span className="text-muted">vs. last month</span>
+                          <span className="text-slate-700">vs. last month</span>
                         </>
                       )}
                     </div>
@@ -491,7 +501,7 @@ export default function FeeManagement() {
               })}
             </div>
 
-            <div className="grid grid-cols-[1.74fr_1fr] gap-3.5">
+            <div className="grid flex-1 grid-cols-[1.74fr_1fr] gap-3.5">
               {/* Overview chart */}
               <div className={card}>
                 <div className="mb-3 flex items-center gap-3">
@@ -501,7 +511,7 @@ export default function FeeManagement() {
                   <RangeSelect value={chartRange} onChange={setChartRange} />
                 </div>
                 <div className="flex gap-2">
-                  <div className="flex h-44 flex-col-reverse justify-between text-[0.65rem] text-muted">
+                  <div className="flex h-44 flex-col-reverse justify-between text-[0.65rem] text-slate-700">
                     {axis.map((a) => <span key={a}>{a === 0 ? "0" : short(a)}</span>)}
                   </div>
                   <div className="flex flex-1 flex-col">
@@ -515,7 +525,7 @@ export default function FeeManagement() {
                             {chartData.map((d) => (
                               <div
                                 key={d.name}
-                                className="w-full max-w-[18px] rounded-t"
+                                className="w-full max-w-4.5 rounded-t"
                                 style={{ height: (d.values[i] / axisMax) * 100 + "%", background: d.color }}
                                 title={`${d.name}: ${money(d.values[i])}`}
                               />
@@ -534,7 +544,7 @@ export default function FeeManagement() {
                     <span key={d.name} className="flex items-center gap-1.5"><i className="size-2.5 rounded-full" style={{ background: d.color }} /> {d.name} Campus</span>
                   ))}
                 </div>
-                {!loading && fees.length === 0 && <p className="mt-2 text-center text-xs text-muted">No fee records yet. The chart will fill in as fees are saved.</p>}
+                {!loading && fees.length === 0 && <p className="mt-2 text-center text-xs text-slate-700">No fee records yet. The chart will fill in as fees are saved.</p>}
               </div>
 
               {/* Fee type donut */}
@@ -545,7 +555,7 @@ export default function FeeManagement() {
                 <div className="flex items-center gap-4">
                   <div className="relative shrink-0 rounded-full" style={{ width: DONUT, height: DONUT, background: donut }}>
                     <span
-                      className="absolute left-1/2 top-1/2 grid -translate-x-1/2 -translate-y-1/2 place-content-center rounded-full bg-white text-center text-[0.6rem] text-muted"
+                      className="absolute left-1/2 top-1/2 grid -translate-x-1/2 -translate-y-1/2 place-content-center rounded-full bg-white text-center text-[0.6rem] text-slate-700"
                       style={{ width: DONUT * 0.58, height: DONUT * 0.58 }}
                     >
                       Total<b className="text-xs text-navy">{money(typeTotal)}</b>
@@ -565,12 +575,12 @@ export default function FeeManagement() {
                     })}
                   </div>
                   <ul className="flex-1 space-y-2.5 text-xs">
-                    {typeRows.length === 0 && <li className="text-muted">No payments yet.</li>}
+                    {typeRows.length === 0 && <li className="text-slate-700">No payments yet.</li>}
                     {typeRows.map((r) => (
                       <li key={r.name} className="flex items-start gap-2">
                         <i className="mt-1 inline-block size-2.5 shrink-0 rounded-full" style={{ background: r.color }} />
                         <div>
-                          <b className="block font-normal text-muted">{r.name}</b>
+                          <b className="block font-normal text-slate-700">{r.name}</b>
                           <span className="text-brand">{money(r.amount)} ({r.percent.toFixed(0)}%)</span>
                         </div>
                       </li>
@@ -582,7 +592,7 @@ export default function FeeManagement() {
           </div>
 
           {/* Right: quick actions */}
-          <div className="flex h-fit flex-col rounded-xl border border-sky-100 bg-gradient-to-b from-white to-sky-50/60 p-4 shadow-[0_2px_10px_rgba(26,109,255,0.08)]">
+          <div className="flex h-fit flex-col rounded-xl border border-sky-100 bg-linear-to-b from-white to-sky-50/60 p-4 shadow-[0_2px_10px_rgba(26,109,255,0.08)]">
             <h3 className="mb-3 flex items-center gap-2 text-base font-semibold text-navy">
               <Zap className="size-5 fill-brand text-brand" /> Quick Actions
             </h3>
@@ -625,15 +635,15 @@ export default function FeeManagement() {
                 <tr>{["Class", "Total Fee", "Collected", "Pending", "%"].map((h) => <th key={h} className="px-2 py-2 font-normal text-brand">{h}</th>)}</tr>
               </thead>
               <tbody>
-                {loading && <tr><td colSpan={5} className="p-4 text-center text-muted">Loading...</td></tr>}
-                {!loading && classRows.length === 0 && <tr><td colSpan={5} className="p-4 text-center text-muted">No fee records yet.</td></tr>}
+                {loading && <tr><td colSpan={5} className="p-4 text-center text-slate-700">Loading...</td></tr>}
+                {!loading && classRows.length === 0 && <tr><td colSpan={5} className="p-4 text-center text-slate-700">No fee records yet.</td></tr>}
                 {classRows.map((r) => (
                   <tr key={r.name}>
                     <td className="px-2 py-1.5 text-navy">{r.name}</td>
                     <td className="px-2 py-1.5 text-navy">{money(r.total)}</td>
                     <td className="px-2 py-1.5 text-navy">{money(r.got)}</td>
                     <td className="px-2 py-1.5 text-navy">{money(r.pending)}</td>
-                    <td className="px-2 py-1.5"><span className={"inline-block min-w-[52px] rounded-md px-3 py-0.5 text-center " + percentClass(r.percent)}>{r.percent.toFixed(0)}%</span></td>
+                    <td className="px-2 py-1.5"><span className={"inline-block min-w-13 rounded-md px-3 py-0.5 text-center " + percentClass(r.percent)}>{r.percent.toFixed(0)}%</span></td>
                   </tr>
                 ))}
               </tbody>
@@ -650,8 +660,8 @@ export default function FeeManagement() {
                 <tr>{["Student Name", "Class", "Roll No", "Date", "Amount", "Method", "Status"].map((h) => <th key={h} className="px-2 py-2 font-normal text-brand">{h}</th>)}</tr>
               </thead>
               <tbody>
-                {loading && <tr><td colSpan={7} className="p-4 text-center text-muted">Loading...</td></tr>}
-                {!loading && recent.length === 0 && <tr><td colSpan={7} className="p-4 text-center text-muted">No transactions yet.</td></tr>}
+                {loading && <tr><td colSpan={7} className="p-4 text-center text-slate-700">Loading...</td></tr>}
+                {!loading && recent.length === 0 && <tr><td colSpan={7} className="p-4 text-center text-slate-700">No transactions yet.</td></tr>}
                 {recent.map((r) => (
                   <tr key={r.id}>
                     <td className="px-2 py-2 text-brand">{r.student_name || "-"}</td>
@@ -660,7 +670,7 @@ export default function FeeManagement() {
                     <td className="px-2 py-2 text-brand">{fmtDate(String(r.paid_date || r.created_at || ""))}</td>
                     <td className="px-2 py-2 text-brand">{money(Number(r.paid_amount) > 0 ? Number(r.paid_amount) : Number(r.amount || 0))}</td>
                     <td className="px-2 py-2 text-brand">{r.method || "-"}</td>
-                    <td className="px-2 py-2"><span className={"inline-block min-w-[56px] rounded-md px-3 py-0.5 text-center " + statusClass(r.status)}>{r.status || "Pending"}</span></td>
+                    <td className="px-2 py-2"><span className={"inline-block min-w-14 rounded-md px-3 py-0.5 text-center " + statusClass(r.status)}>{r.status || "Pending"}</span></td>
                   </tr>
                 ))}
               </tbody>
@@ -672,7 +682,7 @@ export default function FeeManagement() {
       {/* Send Payment Reminder window */}
       {remOpen && (
         <div className="fixed inset-0 z-50 grid place-items-center bg-slate-900/50 p-4">
-          <div className="max-h-[92vh] w-full max-w-[640px] overflow-y-auto rounded-2xl bg-white shadow-2xl">
+          <div className="max-h-[92vh] w-full max-w-160 overflow-y-auto rounded-2xl bg-white shadow-2xl">
             {/* header */}
             <div className="px-6 pb-3 pt-5">
               <div className="flex items-center gap-3">
@@ -701,8 +711,8 @@ export default function FeeManagement() {
                       <div className="flex items-center gap-2 rounded-lg border border-slate-300 px-3 py-2.5 text-sm text-navy">
                         <Building2 className="size-4 text-brand" />
                         <select className="w-full bg-transparent outline-none" value={isAdmin ? remCampus : myCampus} onChange={(e) => setRemCampus(e.target.value)} disabled={!isAdmin}>
-                          <option value="">All Campuses</option>
-                          {campusList.map((c) => <option key={c.name} value={c.name}>{c.name}</option>)}
+                          {isAdmin && <option value="">All Campuses</option>}
+                          {(isAdmin ? campusList : campusList.filter((c) => sameText(c.name, myCampus))).map((c) => <option key={c.name} value={c.name}>{c.name}</option>)}
                         </select>
                       </div>
                     </div>
@@ -744,7 +754,7 @@ export default function FeeManagement() {
                   </div>
 
                   <div>
-                    <label className="mb-1 block text-xs font-medium text-navy">Custom Message <span className="text-[0.65rem] font-normal text-muted">(Optional)</span></label>
+                    <label className="mb-1 block text-xs font-medium text-navy">Custom Message <span className="text-[0.65rem] font-normal text-slate-700">(Optional)</span></label>
                     <div className="relative">
                       <textarea
                         className="h-36 w-full resize-none rounded-lg border border-slate-300 p-3 pb-6 text-sm text-navy outline-none"
@@ -753,7 +763,7 @@ export default function FeeManagement() {
                         onChange={(e) => setRemMessage(e.target.value)}
                         placeholder="Write your message..."
                       />
-                      <span className="absolute bottom-2 right-3 text-[0.65rem] text-muted">{remMessage.length}/500</span>
+                      <span className="absolute bottom-2 right-3 text-[0.65rem] text-slate-700">{remMessage.length}/500</span>
                     </div>
                   </div>
 
@@ -828,10 +838,10 @@ export default function FeeManagement() {
                                       SMS
                                     </a>
                                   )}
-                                  {!viaWa && !viaSms && <span className="text-muted">-</span>}
+                                  {!viaWa && !viaSms && <span className="text-slate-700">-</span>}
                                 </span>
                               ) : (
-                                <span className="text-muted">-</span>
+                                <span className="text-slate-700">-</span>
                               )}
                             </td>
                           </tr>
@@ -839,7 +849,7 @@ export default function FeeManagement() {
                       </tbody>
                     </table>
                   </div>
-                  {viaEmail && <p className="mt-2 text-[0.7rem] text-muted">Email: students have no email address saved yet, so email reminders are only recorded.</p>}
+                  {viaEmail && <p className="mt-2 text-[0.7rem] text-slate-700">Email: students have no email address saved yet, so email reminders are only recorded.</p>}
                 </div>
                 <div className="border-t border-slate-100" />
                 <div className="flex justify-end px-6 py-4">

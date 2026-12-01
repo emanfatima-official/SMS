@@ -20,6 +20,7 @@ import {
   FolderOpen,
   Upload,
   Download,
+  Lock,
 } from "lucide-react";
 import { campuses } from "@/components/campusData";
 import { supabase } from "@/components/supabaseClient";
@@ -50,10 +51,7 @@ function toISO(d: Date) {
 function sameText(a: unknown, b: unknown) {
   return String(a ?? "").trim().toLowerCase() === String(b ?? "").trim().toLowerCase();
 }
-function gradeNumber(g: unknown): number {
-  const n = parseInt(String(g ?? "").replace(/\D/g, ""), 10);
-  return isNaN(n) ? 0 : n;
-}
+
 // "3" or "Grade 3" both become "Grade 3". P.G, Nursery and Prep stay as they are.
 function normGrade(g: unknown): string {
   const v = String(g ?? "").trim();
@@ -100,7 +98,7 @@ function Sparkline({ values, color }: { values: number[]; color: string }) {
   const max = Math.max(1, ...values);
   const pts = values.map((v, i) => `${(i / (values.length - 1)) * 120},${36 - (v / max) * 30}`).join(" ");
   return (
-    <svg viewBox="0 0 120 40" className="h-10 w-full">
+        <svg viewBox="0 0 120 40" className="h-6 w-full">
       <polyline fill="none" stroke={color} strokeWidth="2" points={pts} />
     </svg>
   );
@@ -114,12 +112,40 @@ function Donut({ parts, center, sub, size = 128 }: { parts: { v: number; c: stri
     : "#e2e8f0";
   return (
     <div className="grid shrink-0 place-items-center rounded-full" style={{ width: size, height: size, background: bg }}>
-      <span className="grid place-content-center rounded-full bg-white text-center text-[0.6rem] text-muted" style={{ width: size * 0.65, height: size * 0.65 }}>
+      <span className="grid place-content-center rounded-full bg-white text-center text-[0.6rem] text-slate-700" style={{ width: size * 0.65, height: size * 0.65 }}>
         <b className="text-lg text-navy">{center}</b>
         {sub}
       </span>
     </div>
   );
+}
+// Reads the real attendance from the "attendance" table (the same table the Attendance pages save into)
+// and gives the rows the field names that this page already uses.
+async function fetchAttendance(): Promise<any[]> {
+  const from = new Date();
+  from.setDate(from.getDate() - 400);
+  const rows: any[] = [];
+  for (let p = 0; p < 40; p++) {
+    const { data, error } = await supabase
+      .from("attendance")
+      .select("*")
+      .gte("date", toISO(from))
+      .order("date", { ascending: false })
+      .order("id", { ascending: true })
+      .range(p * 1000, p * 1000 + 999);
+    if (error) {
+      console.log(error);
+      break;
+    }
+    rows.push(...(data || []));
+    if (!data || data.length < 1000) break;
+  }
+  return rows.map((r) => ({
+    ...r,
+    att_date: String(r.date ?? "").slice(0, 10),
+    student_name: r.person_name,
+    teacher_name: r.person_name,
+  }));
 }
 
 export default function Reports() {
@@ -135,10 +161,14 @@ export default function Reports() {
   const [loading, setLoading] = useState(true);
   const [now, setNow] = useState<Date | null>(null);
 
-    // who is logged in: the admin sees every campus, a campus user sees only their own campus
+  // who is logged in: the admin starts on All Campuses, a campus user starts on their own campus.
+  // Everyone can switch the dropdown to look at other campuses (reports are read only).
   const { profile, isAdmin, campus: myCampus } = useProfile();
-  const [campusSel, setCampusSel] = useState("");
-  const campus = isAdmin ? campusSel : myCampus;
+  // null = nothing picked yet, so the default is used (admin: All Campuses, campus user: own campus)
+  const [campusSel, setCampusSel] = useState<string | null>(null);
+  const campus = campusSel ?? (isAdmin ? "" : myCampus);
+  // true while a campus user is looking at other campuses (or All Campuses)
+  const viewingOthers = !isAdmin && !sameText(campus, myCampus);
   const [perfClass, setPerfClass] = useState("");
   const [perfPeriod, setPerfPeriod] = useState("This Month");
   const [attPeriod, setAttPeriod] = useState("This Month");
@@ -150,30 +180,29 @@ export default function Reports() {
   const [gClass, setGClass] = useState("");
   const [gFrom, setGFrom] = useState(toISO(new Date(nowD.getFullYear(), nowD.getMonth(), 1)));
   const [gTo, setGTo] = useState(toISO(new Date(nowD.getFullYear(), nowD.getMonth() + 1, 0)));
+
+  // every user receives the data of ALL campuses (reports are read only)
+    // every user receives the data of ALL campuses (reports are read only)
   async function loadAll() {
-    // a campus user only receives the data of their own campus
-    const scope = (q: any) => (isAdmin ? q : q.ilike("campus", myCampus));
-    const [s, t, l, r, sa, ta, a] = await Promise.all([
-      scope(supabase.from("students").select("*")),
-      scope(supabase.from("teachers").select("*")),
-      scope(supabase.from("ledger_entries").select("*")),
-      scope(supabase.from("exam_results").select("*")),
-      scope(supabase.from("student_attendance").select("*")),
-      scope(supabase.from("teacher_attendance").select("*")),
-      scope(supabase.from("applications").select("status,campus")),
+    const [s, t, l, r, att, a] = await Promise.all([
+      supabase.from("students").select("*"),
+      supabase.from("teachers").select("*"),
+      supabase.from("ledger_entries").select("*"),
+      supabase.from("exam_results").select("*"),
+      fetchAttendance(),
+      supabase.from("applications").select("status,campus"),
     ]);
-    const mine = (rows: any[] | null) => (rows || []).filter((x) => isAdmin || sameText(x.campus, myCampus));
-    setStudents(mine(s.data));
-    setTeachers(mine(t.data));
-    setLedger(mine(l.data));
-    setResults(mine(r.data));
-    setStAtt(mine(sa.data));
-    setTAtt(mine(ta.data));
-    setPendingApps(mine(a.data).filter((x: any) => x.status === "Pending").length);
+    setStudents(s.data || []);
+    setTeachers(t.data || []);
+    setLedger(l.data || []);
+    setResults(r.data || []);
+    setStAtt(att.filter((x) => x.person_type !== "teacher"));
+    setTAtt(att.filter((x) => x.person_type === "teacher"));
+    setPendingApps((a.data || []).filter((x: any) => x.status === "Pending" && (isAdmin || sameText(x.campus, myCampus))).length);
     setLoading(false);
   }
 
-    useEffect(() => {
+  useEffect(() => {
     setNow(new Date());
   }, []);
 
@@ -228,7 +257,7 @@ export default function Reports() {
   // ---------- Results per student (for performance + grades) ----------
   const perfRange = periodRange(perfPeriod);
   const perfResults = cResults.filter(
-    (r) => (!perfClass || gradeNumber(r.grade) === Number(perfClass)) && inRange(day(r.created_at), perfRange)
+       (r) => (!perfClass || normGrade(r.grade) === perfClass) && inRange(day(r.created_at), perfRange)
   );
   const pctOf = (r: any) => (Number(r.total_marks) ? (Number(r.marks_obtained) / Number(r.total_marks)) * 100 : 0);
 
@@ -246,7 +275,7 @@ export default function Reports() {
 
   const perStudent = new Map<string, { o: number; t: number }>();
   perfResults.filter((r) => !r.is_absent).forEach((r) => {
-    const k = `${r.roll_no}|${r.student_name}|${gradeNumber(r.grade)}`.toLowerCase();
+        const k = `${r.roll_no}|${r.student_name}|${normGrade(r.grade)}`.toLowerCase();
     const cur = perStudent.get(k) || { o: 0, t: 0 };
     cur.o += Number(r.marks_obtained);
     cur.t += Number(r.total_marks);
@@ -294,7 +323,7 @@ export default function Reports() {
   // For each class: "All Sections" first, then the sections that exist in the data.
   const classPairs = (() => {
     const sections = new Map<string, Map<string, string>>(); // class -> (section key -> section name)
-        [...cStudents, ...cResults].forEach((r) => {
+    [...cStudents, ...cResults].forEach((r) => {
       const g = normGrade(r.grade);
       const sec = String(r.section ?? "").trim();
       if (!g || !sec) return;
@@ -399,7 +428,7 @@ export default function Reports() {
     rows.push([`Teacher Attendance (${attPeriod})`, "Present", tBlock.present]);
     rows.push([`Teacher Attendance (${attPeriod})`, "Absent", tBlock.absent]);
     feeData.forEach((f) => rows.push(["Fee Collection (last 7 months)", f.name, f.paid]));
-    subjects.forEach((s) => rows.push([`Subject Performance (${perfClass ? "Class " + perfClass : "All Classes"}, ${perfPeriod})`, s.name, `Average ${s.avg.toFixed(1)}% | Pass ${s.pass.toFixed(1)}%`]));
+    subjects.forEach((s) => rows.push([`Subject Performance (${perfClass || "All Classes"}, ${perfPeriod})`, s.name, `Average ${s.avg.toFixed(1)}% | Pass ${s.pass.toFixed(1)}%`]));
     Object.entries(gradeCount).forEach(([g, v]) => rows.push(["Class Result Summary", "Grade " + g, v]));
 
     const q = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
@@ -413,7 +442,8 @@ export default function Reports() {
     URL.revokeObjectURL(url);
   }
 
-  // Bulk Upload adds students from a CSV file (header must contain: name)
+  // Bulk Upload adds students from a CSV file (header must contain: name).
+  // A campus user can only upload students into their own campus.
   async function handleBulkUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     e.target.value = "";
@@ -451,7 +481,7 @@ export default function Reports() {
         ...(GRADES.includes(g) ? { [gradeKey]: g } : {}),
         section: get("section"),
         [genderKey]: get("gender"),
-                campus: isAdmin ? get("campus") || campus : myCampus,
+        campus: isAdmin ? get("campus") || campus : myCampus,
         status: get("status") || "Active",
       });
     }
@@ -464,7 +494,7 @@ export default function Reports() {
       alert("Upload failed: " + error.message);
       return;
     }
-    alert(out.length + " student(s) uploaded.");
+    alert(out.length + " student(s) uploaded" + (!isAdmin ? " into " + myCampus : "") + ".");
     loadAll();
   }
 
@@ -477,83 +507,79 @@ export default function Reports() {
   );
 
   return (
-    <main className="flex flex-col gap-4 p-4">
+        <main className="flex flex-col gap-4 px-4 pb-4 pt-2">
       <input ref={fileRef} type="file" accept=".csv" className="hidden" onChange={handleBulkUpload} />
 
-      {/* Top bar */}
-      <header className="flex h-12 items-center gap-4">
-        <div className={field + " flex max-w-xl flex-1 items-center gap-2 rounded-full bg-sky-50 py-2.5"}>
-          <Search className="size-4 text-muted" />
-          <input className="w-full bg-transparent outline-none" placeholder="Search here..." />
-        </div>
-        <div className="ml-auto flex items-center gap-4">
-          <Link href="/admissions" className="relative" aria-label="Pending admissions">
-            <Bell className="size-5 text-navy" />
-            {pendingApps > 0 && <span className="absolute -right-2 -top-2 grid size-4 place-items-center rounded-full bg-red-500 text-[0.55rem] text-white">{pendingApps}</span>}
-          </Link>
-          <div className="flex items-center gap-2">
-                        <div className="grid size-10 place-items-center rounded-full bg-navy text-white">{(profile?.fullName || "A").trim()[0]?.toUpperCase()}</div>
-            <div className="leading-tight">
-              <b className="text-sm text-navy">{profile?.fullName || "Admin"}</b>
-              <small className="block text-xs text-muted">{isAdmin ? "Administrator" : "Campus Staff"}</small>
-            </div>
-          </div>
-        </div>
-      </header>
+      
 
       {/* Title */}
-      <section className="flex items-start justify-between gap-3">
+            <section className="flex items-start justify-between gap-3 pb-4">
         <div>
-          <h1 className="text-3xl font-bold text-navy">Reports Dashboard</h1>
-          <p className="text-sm text-muted">View and analyze detailed reports for better decision making.</p>
+                    <h1 className="text-4xl font-bold leading-tight text-navy">Reports Dashboard</h1>
+          <p className="mt-2 text-base text-slate-700">View and analyze detailed reports for better decision making.</p>
         </div>
-        <div className="flex flex-col items-end gap-2">
+                <div className="flex flex-col items-end gap-2">
+          <div className="flex items-center gap-2">
+            <div className="grid size-10 place-items-center rounded-full bg-navy text-white">{(profile?.fullName || "A").trim()[0]?.toUpperCase()}</div>
+            <div className="leading-tight">
+              <b className="text-sm text-navy">{profile?.fullName || "Admin"}</b>
+              <small className="block text-xs text-slate-700">{isAdmin ? "Administrator" : "Campus Staff"}</small>
+            </div>
+          </div>
           <div className="flex items-center gap-3 text-xs">
             <span className={field + " flex items-center gap-2 bg-white py-2 text-navy"}>
               <Calendar className="size-4 text-brand" />
               {now ? now.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "short", year: "numeric" }) : ""}
             </span>
-                        <label className="flex items-center gap-1 rounded-lg bg-violet-600 px-3 py-2 text-white">
+            {/* every user gets the dropdown; a campus user starts on their own campus */}
+            <label className="flex items-center gap-1 rounded-lg bg-violet-600 px-3 py-2 text-white">
               <Building2 className="size-4" />
-              {isAdmin ? (
-                <select className="bg-transparent text-xs font-medium outline-none" value={campusSel} onChange={(e) => setCampusSel(e.target.value)}>
-                  <option value="" className="text-black">All Campuses</option>
-                  {campuses.filter((c) => !/^\s*all\b/i.test(c.name)).map((c) => <option key={c.name} value={c.name} className="text-black">{c.name}</option>)}
-                </select>
-              ) : (
-                <span className="text-xs font-medium">{myCampus}</span>
-              )}
+              <select className="bg-transparent text-xs font-medium outline-none" value={campus} onChange={(e) => setCampusSel(e.target.value)}>
+                <option value="" className="text-black">All Campuses</option>
+                {campuses.filter((c) => !/^\s*all\b/i.test(c.name)).map((c) => <option key={c.name} value={c.name} className="text-black">{c.name}</option>)}
+              </select>
             </label>
           </div>
           <div className="flex gap-2">
+            {/* Bulk Upload always saves into the user's own campus */}
             <button type="button" className={btn} onClick={() => fileRef.current?.click()}><Upload className="size-4" /> Bulk Upload</button>
             <button type="button" className={btn} onClick={exportSummary}><Download className="size-4" /> Export</button>
           </div>
         </div>
       </section>
 
+      {viewingOthers && (
+        <section className="flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+          <Lock className="size-4 shrink-0" />
+          <span>
+            You are viewing {campus ? <b>{campus}</b> : <b>all campuses</b>}. Reports of other campuses are view only.
+            Bulk Upload always adds students to <b>{myCampus}</b>.
+          </span>
+        </section>
+      )}
+
       {/* Top cards */}
-      <section className="grid grid-cols-5 gap-3">
+            <section className="grid grid-cols-5 gap-3">
         {topCards.map((c) => (
-          <div key={c.title} className={card}>
+          <div key={c.title} className="rounded-xl bg-white p-3 shadow-sm">
             <div className="flex items-center gap-3">
-              <div className={"grid size-14 shrink-0 place-items-center rounded-full text-white " + c.bg}>
-                <c.icon className="size-6" />
+              <div className={"grid size-11 shrink-0 place-items-center rounded-full text-white " + c.bg}>
+                <c.icon className="size-5" />
               </div>
               <div>
-                <h4 className="text-sm text-navy">{c.title}</h4>
-                <div className="text-3xl font-bold text-navy">{loading ? "-" : c.value}</div>
+                <h4 className="text-base text-navy">{c.title}</h4>
+                <div className="text-2xl font-bold leading-tight text-navy">{loading ? "-" : c.value}</div>
               </div>
             </div>
-            <div className="mt-1 text-[0.7rem]">
+            <div className="mt-1 text-[0.65rem]">
               {c.ch === null ? (
-                <span className="text-muted">No last month data</span>
+                <span className="whitespace-nowrap text-slate-700">No last month data</span>
               ) : (
                 <>
                   <span className={"font-semibold " + (c.ch >= 0 ? "text-emerald-600" : "text-pinky")}>
                     {c.ch >= 0 ? "↑ +" : "↓ "}{c.ch.toFixed(0)}{c.unit}
                   </span>{" "}
-                  <span className="text-muted">vs. last month</span>
+                  <span className="text-slate-700">vs. last month</span>
                 </>
               )}
             </div>
@@ -561,7 +587,6 @@ export default function Reports() {
           </div>
         ))}
       </section>
-
       <section className="grid grid-cols-[1.5fr_1fr_0.8fr] gap-4">
         <div className="col-span-2 flex flex-col gap-4">
           <div className="grid grid-cols-[1.5fr_1fr] gap-4">
@@ -571,12 +596,12 @@ export default function Reports() {
                 <h3 className="mr-auto flex items-center gap-2 text-sm font-semibold text-navy"><BarChart3 className="size-4 text-brand" /> Student Performance Report</h3>
                 <select className={field} value={perfClass} onChange={(e) => setPerfClass(e.target.value)}>
                   <option value="">All Classes</option>
-                  {Array.from({ length: 10 }, (_, i) => <option key={i} value={i + 1}>Class {i + 1}</option>)}
+                                    {GRADES.map((g) => <option key={g} value={g}>{g}</option>)}
                 </select>
                 <PeriodSelect value={perfPeriod} onChange={setPerfPeriod} />
               </div>
               {subjects.length === 0 ? (
-                <div className="grid h-52 place-items-center text-xs text-muted">No marks entered for these filters.</div>
+                <div className="grid h-52 place-items-center text-xs text-slate-700">No marks entered for these filters.</div>
               ) : (
                 <svg viewBox={`0 0 ${W} ${H}`} className="w-full">
                   {[0, 20, 40, 60, 80, 100].map((g) => (
@@ -601,7 +626,7 @@ export default function Reports() {
                   ))}
                 </svg>
               )}
-              <div className="flex justify-center gap-5 text-[0.65rem] text-muted">
+              <div className="flex justify-center gap-5 text-[0.65rem] text-slate-700">
                 <span className="flex items-center gap-1"><i className="size-2.5 rounded-full bg-[#1a6dff]" /> Average Marks</span>
                 <span className="flex items-center gap-1"><i className="size-2.5 rounded-full bg-[#12a150]" /> Pass Percentage</span>
               </div>
@@ -622,12 +647,12 @@ export default function Reports() {
                       <i className="size-2.5 rounded-full" style={{ background: GRADE_COLORS[g] }} />
                       <span className="w-6 text-navy">{g}</span>
                       <b className="w-6 text-right text-navy">{v}</b>
-                      <span className="text-muted">({pct(v, gradeTotal).toFixed(0)}%)</span>
+                      <span className="text-slate-700">({pct(v, gradeTotal).toFixed(0)}%)</span>
                     </li>
                   ))}
                 </ul>
               </div>
-              <p className="mt-2 text-[0.65rem] text-muted">Uses the Class and Month filters of the performance report.</p>
+              <p className="mt-2 text-[0.65rem] text-slate-700">Uses the Class and Month filters of the performance report.</p>
             </div>
           </div>
 
@@ -648,14 +673,14 @@ export default function Reports() {
                     <div className="mt-2 flex items-center gap-3">
                       <Donut parts={[{ v: b.present, c: "#12a150" }, { v: b.absent, c: "#ef4444" }]} center={b.total.toLocaleString()} sub={b.total ? pct(b.present, b.total).toFixed(0) + "% present" : "No data"} size={110} />
                       <ul className="space-y-2 text-[0.7rem]">
-                        <li><i className="mr-1 inline-block size-2 rounded-full bg-[#12a150]" />Present<br /><span className="text-muted">{b.present} ({pct(b.present, b.total).toFixed(0)}%)</span></li>
-                        <li><i className="mr-1 inline-block size-2 rounded-full bg-[#ef4444]" />Absent<br /><span className="text-muted">{b.absent} ({pct(b.absent, b.total).toFixed(0)}%)</span></li>
+                        <li><i className="mr-1 inline-block size-2 rounded-full bg-[#12a150]" />Present<br /><span className="text-slate-700">{b.present} ({pct(b.present, b.total).toFixed(0)}%)</span></li>
+                        <li><i className="mr-1 inline-block size-2 rounded-full bg-[#ef4444]" />Absent<br /><span className="text-slate-700">{b.absent} ({pct(b.absent, b.total).toFixed(0)}%)</span></li>
                       </ul>
                     </div>
                   </div>
                 ))}
               </div>
-              <p className="mt-2 text-[0.65rem] text-muted">Late counts as present. Each record is one student or teacher marked on one day.</p>
+              <p className="mt-2 text-[0.65rem] text-slate-700">Late counts as present. Each record is one student or teacher marked on one day.</p>
             </div>
 
             {/* Fee collection */}
@@ -669,16 +694,16 @@ export default function Reports() {
                   const hl = feePeriod === "All Time" || (feePeriod === "This Month" && i === 6) || (feePeriod === "Last Month" && i === 5);
                   return (
                     <div key={f.name + i} className="flex h-full flex-1 flex-col items-center justify-end gap-0.5">
-                      <span className="text-[0.55rem] text-muted">{f.paid ? compact(f.paid) : ""}</span>
+                      <span className="text-[0.55rem] text-slate-700">{f.paid ? compact(f.paid) : ""}</span>
                       <div className="w-full max-w-8 rounded-t" style={{ height: Math.max((f.paid / feeMax) * 100, f.paid ? 3 : 0) + "%", background: hl ? "#1a6dff" : "#bcd4ff" }} />
                     </div>
                   );
                 })}
               </div>
               <div className="flex justify-around gap-2 px-2 pt-1">
-                {feeData.map((f, i) => <span key={f.name + i} className="flex-1 text-center text-[0.6rem] text-muted">{f.name}</span>)}
+                {feeData.map((f, i) => <span key={f.name + i} className="flex-1 text-center text-[0.6rem] text-slate-700">{f.name}</span>)}
               </div>
-              <div className="mt-2 flex items-center justify-center gap-4 text-[0.65rem] text-muted">
+              <div className="mt-2 flex items-center justify-center gap-4 text-[0.65rem] text-slate-700">
                 <span className="flex items-center gap-1"><i className="size-2.5 rounded-full bg-[#1a6dff]" /> Paid (fee income)</span>
                 <span>Last 7 months: <b className="text-navy">{money(feeTotal)}</b></span>
               </div>
@@ -689,7 +714,7 @@ export default function Reports() {
         {/* Generate report */}
         <div className={card + " self-start"}>
           <h3 className="flex items-center gap-2 text-base font-semibold text-navy"><FileText className="size-5 text-brand" /> Generate Report</h3>
-          <p className="mb-3 text-[0.65rem] text-muted">Select a report type and download the detailed report as a CSV file.</p>
+          <p className="mb-3 text-[0.65rem] text-slate-700">Select a report type and download the detailed report as a CSV file.</p>
 
           <label className="mb-1 mt-2 block text-xs font-semibold text-navy">Report Type</label>
           <div className={field + " flex items-center gap-2 py-2.5"}>
@@ -728,7 +753,7 @@ export default function Reports() {
           <button type="button" onClick={generate} className="mt-4 flex w-full items-center justify-center gap-2 rounded-lg bg-brand py-3 text-sm font-medium text-white hover:opacity-90">
             <FileText className="size-4" /> Generate Report
           </button>
-          <p className="mt-2 text-[0.65rem] text-muted">The campus selected at the top is applied to the report.</p>
+          <p className="mt-2 text-[0.65rem] text-slate-700">The campus selected at the top is applied to the report.</p>
         </div>
       </section>
     </main>

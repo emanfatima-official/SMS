@@ -1,4 +1,5 @@
 "use client";
+import { useSchoolInfo } from "@/components/useSchoolInfo";
 
 export interface ChallanData {
   no: string;
@@ -12,15 +13,20 @@ export interface ChallanData {
   heads: { name: string; amount: number }[];
   total: number;
   special: { category: string; concession: number } | null;
+  balance?: number; // part payment: what is still pending after this payment
+  // only the New Application page sends this: shows a small note under the total
+  adjustment?: { original: number; payable: number; reasons: string[] };
+  // only the New Application page sends this: printed at the bottom of the challan
+  remarks?: string;
 }
 
 const COPIES = [
   {
-    title: "Copy 1 - Bank Copy",
-    head: "Instructions for Bank:",
+    title: "Copy 1 - School Copy",
+    head: "Instructions for School:",
     border: "#93c5fd",
     bg: "#dbeafe",
-    notes: ["Accept this challan with the total amount.", "Do not write anything on the challan.", "Keep the bank's receipt as proof of payment."],
+    notes: ["Accept this challan with the total amount.", "Do not write anything on the challan.", "Keep the school's receipt as proof of payment."],
   },
   {
     title: "Copy 2 - Student Copy",
@@ -112,6 +118,8 @@ export function challanNo(id: string) {
 
 export default function ChallanSheet({ data, copies = 3 }: { data: ChallanData; copies?: number }) {
   const shown = COPIES.slice(0, copies);
+  const school = useSchoolInfo();
+  const remarks = String(data.remarks ?? "").trim();
   return (
     <>
       <style>{`
@@ -132,9 +140,12 @@ export default function ChallanSheet({ data, copies = 3 }: { data: ChallanData; 
               <div className="flex items-center gap-3 border-b border-slate-200 pb-2">
                 <div className="grid size-14 shrink-0 place-items-center rounded-full bg-blue-100 text-xs font-bold text-brand">MMHS</div>
                 <div>
-                  <b className="block text-sm text-navy">Muslim Model High School Pattoki</b>
+                  <b className="block text-sm text-navy">{school.school_name}</b>
                   {data.campusLabel && <i className="block text-[0.7rem] text-brand">{data.campusLabel}</i>}
-                  <i className="block text-[0.65rem] text-brand">Knowledge | Discipline | Success</i>
+                  {school.tagline && <i className="block text-[0.65rem] text-brand">{school.tagline}</i>}
+                  {(school.address || school.phone) && (
+                    <span className="block text-[0.6rem] text-slate-600">{[school.address, school.phone].filter(Boolean).join(" | ")}</span>
+                  )}
                 </div>
               </div>
 
@@ -177,12 +188,28 @@ export default function ChallanSheet({ data, copies = 3 }: { data: ChallanData; 
                   ))}
                   <tr className="bg-blue-100 font-semibold">
                     <td className="border border-blue-300 px-1 py-0.5" />
-                    <td className="border border-blue-300 px-1 py-0.5">Total Amount</td>
+                    <td className="border border-blue-300 px-1 py-0.5">{data.balance ? "Amount Received" : "Total Amount"}</td>
                     <td className="border border-blue-300 px-1 py-0.5 text-right">{num(data.total)}</td>
                   </tr>
+                  {data.balance ? (
+                    <tr className="bg-amber-50 font-semibold text-amber-800">
+                      <td className="border border-amber-300 px-1 py-0.5" />
+                      <td className="border border-amber-300 px-1 py-0.5">Remaining Balance</td>
+                      <td className="border border-amber-300 px-1 py-0.5 text-right">{num(data.balance)}</td>
+                    </tr>
+                  ) : null}
                 </tbody>
               </table>
               <p className="mt-1 text-center text-[0.62rem] text-navy">({inWords(data.total)})</p>
+              {data.adjustment && (
+                <div className="mt-1 text-center text-[0.58rem] leading-tight text-slate-600">
+                  <div>
+                    Student&apos;s fee: Rs {num(data.adjustment.original)} | {data.adjustment.payable < data.adjustment.original ? "Reduced" : "Increased"} by Rs {num(Math.abs(data.adjustment.original - data.adjustment.payable))}
+                  </div>
+                  <div className="whitespace-nowrap font-bold text-navy">Payable amount: Rs {num(data.adjustment.payable)}</div>
+                  <div>Reason: {data.adjustment.reasons.join("; ")}</div>
+                </div>
+              )}
 
               {data.special && (
                 <div className="mt-2 rounded border border-emerald-300 bg-emerald-50 px-2 py-1 text-center text-[0.68rem] font-semibold text-emerald-700">
@@ -207,6 +234,13 @@ export default function ChallanSheet({ data, copies = 3 }: { data: ChallanData; 
                   Authorized Signature
                 </div>
               </div>
+
+              {/* Remarks written on the application, printed at the very bottom of every copy */}
+              {remarks && (
+                <div className="mt-2 rounded border border-slate-400 px-2 py-1 text-[0.65rem] leading-tight text-navy">
+                  <b>Remarks:</b> <span className="whitespace-pre-line">{remarks}</span>
+                </div>
+              )}
             </div>
           </div>
         ))}

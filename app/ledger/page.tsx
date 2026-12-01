@@ -20,6 +20,7 @@ import {
   X,
   Download,
   Upload,
+  Lock,
 } from "lucide-react";
 import { campuses } from "@/components/campusData";
 import { supabase } from "@/components/supabaseClient";
@@ -33,8 +34,9 @@ interface Entry {
   type: "Income" | "Expense";
   category: string | null;
   amount: number;
-  created_by: string | null;
+ created_by: string | null;
   created_at: string;
+  source_ref?: string | null;
 }
 
 interface Category {
@@ -52,6 +54,10 @@ const typePill: Record<string, string> = {
 };
 const breakdownColors = ["#12c47a", "#1a8cff", "#f5a623", "#9b4dff", "#ec4899", "#64748b", "#14b8a6", "#ef4444"];
 const PAGE_SIZE = 10;
+const EDIT_WINDOW_MS = 60 * 60 * 1000; // an entry can be edited / deleted only for 1 hour after it was added
+
+// the real campuses (without an "All Campuses" entry that may exist in campusData)
+const campusList = campuses.filter((c) => !/^\s*all\b/i.test(c.name));
 
 const quick = [
   { name: "Add", note: "Record a new expense", icon: Plus, bg: "bg-brand", href: "/ledger/new" },
@@ -85,6 +91,15 @@ function money(n: number) {
 }
 function sameText(a: unknown, b: unknown) {
   return String(a ?? "").trim().toLowerCase() === String(b ?? "").trim().toLowerCase();
+}
+// The database saves the time in UTC. If the time comes without a time zone (no "Z" or "+00"),
+// add "Z", otherwise the browser reads it as local time and the entry looks 5 hours old.
+function addedAt(v: unknown): number {
+  const s = String(v ?? "").trim();
+  if (!s) return NaN;
+  const iso = s.replace(" ", "T");
+  const hasZone = /T.*(Z|[+-]\d{2}(:?\d{2})?)$/.test(iso);
+  return new Date(hasZone ? iso : iso + "Z").getTime();
 }
 function pageList(total: number, current: number): (number | string)[] {
   const set = new Set<number>([1, total, current - 1, current, current + 1]);
@@ -150,6 +165,13 @@ function normDate(v: string): string {
   if (m) return `${m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}`;
   return "";
 }
+// the first date of the period that is chosen in the Period dropdown (it always ends today)
+function periodStart(p: string): string {
+  const t = new Date();
+  if (p === "week") return toISO(new Date(t.getFullYear(), t.getMonth(), t.getDate() - 6));
+  const months = p === "3months" ? 3 : p === "year" ? 12 : 1;
+  return toISO(new Date(t.getFullYear(), t.getMonth() - months, t.getDate() + 1));
+}
 
 function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   return (
@@ -158,7 +180,7 @@ function Modal({ title, onClose, children }: { title: string; onClose: () => voi
         <div className="mb-3 flex items-center">
           <h3 className="mr-auto text-sm font-semibold text-navy">{title}</h3>
           <button type="button" onClick={onClose} aria-label="Close">
-            <X className="size-5 text-muted" />
+            <X className="size-5 text-slate-700" />
           </button>
         </div>
         {children}
@@ -174,17 +196,76 @@ export default function Ledger() {
   const [entries, setEntries] = useState<Entry[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [loading, setLoading] = useState(true);
+    
+  // money taken by the owner (only approved entries)
+  const [withdrawals, setWithdrawals] = useState<{ withdraw_date: string; campus: string; amount: number }[]>([]);
+    useEffect(() => {
+    supabase
+      .from("owner_withdrawals")
+      .select("withdraw_date,campus,amount")
+      .eq("status", "Approved")
+      .then(({ data, error }) => {
+        if (!error && data) setWithdrawals((data as any[]).map((r) => ({ ...r, amount: Number(r.amount) })));
+      });
+  }, []);
 
   const today = new Date();
-    // who is logged in: the admin sees every campus, a campus user sees only their own campus
+
+  // a clock that ticks every 30 seconds, so the Edit button locks by itself after 1 hour
+  // the time of the database server (not of this computer), so a wrong time zone on a PC cannot lock or unlock entries
+  const [clockOffset, setClockOffset] = useState(0);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    let alive = true;
+    supabase.rpc("server_now").then(({ data, error }) => {
+      if (!alive || error || !data) return;
+      const t = new Date(String(data)).getTime();
+      if (!isNaN(t)) setClockOffset(t - Date.now());
+    });
+    const t = setInterval(() => setNowMs(Date.now()), 30000);
+    return () => {
+      alive = false;
+      clearInterval(t);
+    };
+  }, []);
+  // who is logged in: the admin can change every campus,
+  // a campus user can see every campus but can only change their own campus
   const { profile, isAdmin, campus: myCampus } = useProfile();
-  const [campusSel, setCampusSel] = useState("");
-  const campus = isAdmin ? campusSel : myCampus;
-  const setCampus = (v: string) => {
-    if (isAdmin) setCampusSel(v);
+  // null = nothing picked yet, so the default is used (admin: All Campuses, campus user: own campus)
+  const [campusSel, setCampusSel] = useState<string | null>(null);
+  const campus = campusSel ?? (isAdmin ? "" : myCampus);
+
+  // a campus user can change only the entries of their own campus (the admin: every campus)
+  const ownsEntry = (e: Entry) => isAdmin || sameText(e.campus, myCampus);
+  // minutes left to change an entry (0 = locked). The hour is counted from the time the entry was added.
+  const minutesLeft = (e: Entry) => {
+    const t = addedAt(e.created_at);
+    if (isNaN(t)) return 0;
+    return Math.min(60, Math.max(0, Math.ceil((t + EDIT_WINDOW_MS - (nowMs + clockOffset)) / 60000)));
   };
-  const [from, setFrom] = useState(toISO(new Date(today.getFullYear(), today.getMonth(), 1)));
-  const [to, setTo] = useState(toISO(new Date(today.getFullYear(), today.getMonth() + 1, 0)));
+  // an entry can be edited / deleted only by its owner and only within 1 hour
+  const canEdit = (e: Entry) => ownsEntry(e) && !e.source_ref && minutesLeft(e) > 0;
+  const lockMessage = (e: Entry, verb: "edit" | "delete" = "edit") =>
+    e.source_ref
+      ? "This entry was created automatically from a paid salary. To change it, mark the salary as Pending on the Teacher Salary page."
+      : !ownsEntry(e)
+      ? `You can only ${verb} entries of your own campus.`
+      : `This entry can no longer be ${verb === "edit" ? "edited" : "deleted"}. It can be changed only within 1 hour of being added.`;
+  // true while a campus user is looking at other campuses (or All Campuses)
+  const viewingOthers = !isAdmin && !sameText(campus, myCampus);
+
+    const [period, setPeriod] = useState("month");
+  const [from, setFrom] = useState(periodStart("month"));
+  const [to, setTo] = useState(toISO(new Date()));
+
+  // when a period is chosen, the dates change by themselves
+  function changePeriod(p: string) {
+    setPeriod(p);
+    if (p !== "custom") {
+      setFrom(periodStart(p));
+      setTo(toISO(new Date()));
+    }
+  }
   const [fCategory, setFCategory] = useState("");
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
@@ -201,27 +282,23 @@ export default function Ledger() {
     amount: "",
   });
 
-    async function loadData() {
+  // every user receives the entries of ALL campuses (campus users get view only on the others)
+  async function loadData() {
     // wait until we know who is logged in
     if (!isAdmin && !myCampus) return;
     setLoading(true);
-    let eq = supabase.from("ledger_entries").select("*").order("entry_date", { ascending: true }).order("created_at", { ascending: true });
-    // a campus user only receives the entries of their own campus
-    if (!isAdmin) eq = eq.ilike("campus", myCampus);
-    const [e, c] = await Promise.all([eq, supabase.from("ledger_categories").select("*").order("name", { ascending: true })]);
+    const [e, c] = await Promise.all([
+      supabase.from("ledger_entries").select("*").order("entry_date", { ascending: true }).order("created_at", { ascending: true }),
+      supabase.from("ledger_categories").select("*").order("name", { ascending: true }),
+    ]);
     if (e.error) console.log(e.error);
-    else
-      setEntries(
-        ((e.data || []) as any[])
-          .filter((r) => isAdmin || sameText(r.campus, myCampus))
-          .map((r) => ({ ...r, amount: Number(r.amount) })) as Entry[]
-      );
+    else setEntries(((e.data || []) as any[]).map((r) => ({ ...r, amount: Number(r.amount) })) as Entry[]);
     if (c.error) console.log(c.error);
     else setCategories((c.data || []) as Category[]);
     setLoading(false);
   }
 
-    useEffect(() => {
+  useEffect(() => {
     loadData();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isAdmin, myCampus]);
@@ -232,6 +309,14 @@ export default function Ledger() {
 
   // ---------- Data for the selected campus ----------
   const campusEntries = entries.filter((e) => !campus || sameText(e.campus, campus));
+    const campusWithdrawals = withdrawals.filter((w) => !campus || sameText(w.campus, campus));
+  const ownerTaken = campusWithdrawals
+    .filter((w) => String(w.withdraw_date).slice(0, 10) >= from && String(w.withdraw_date).slice(0, 10) <= to)
+    .reduce((s, w) => s + w.amount, 0);
+  const ownerTakenAll = campusWithdrawals.reduce((s, w) => s + w.amount, 0);
+  const allTimeBalance = campusEntries.reduce((s, e) => s + (e.type === "Income" ? e.amount : -e.amount), 0);
+  const cashInHand = allTimeBalance - ownerTakenAll;
+   
 
   // Running balance (all time, oldest first) for the selected campus
   const balanceById = new Map<string, number>();
@@ -250,7 +335,11 @@ export default function Ledger() {
 
   const income = sum(inRange, "Income");
   const expense = sum(inRange, "Expense");
-  const net = income - expense;
+    const net = income - expense - ownerTaken;
+    // money received today (all Income entries of today for the selected campus)
+  const todayCollection = campusEntries
+    .filter((e) => e.type === "Income" && e.entry_date === toISO(today))
+    .reduce((s, e) => s + e.amount, 0);
 
   // Previous period of the same length
   const len = Math.max(1, daysBetween(from, to) + 1);
@@ -318,16 +407,6 @@ export default function Ledger() {
       ")"
     : "#e2e8f0";
 
-  // ---------- Monthly overview (6 months ending at the "to" month) ----------
-  const endD = parse(to);
-  const monthly = Array.from({ length: 6 }, (_, i) => {
-    const d = new Date(endD.getFullYear(), endD.getMonth() - (5 - i), 1);
-    const key = d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0");
-    const list = campusEntries.filter((e) => e.entry_date.startsWith(key));
-    return { name: d.toLocaleDateString("en-US", { month: "short" }), income: sum(list, "Income"), expense: sum(list, "Expense") };
-  });
-  const monthlyMax = Math.max(1, ...monthly.map((m) => Math.max(m.income, m.expense)));
-
   // ---------- Ledger records (newest first) ----------
   const records = inRange
     .filter((e) => {
@@ -343,10 +422,13 @@ export default function Ledger() {
   const totalPages = Math.max(1, Math.ceil(records.length / PAGE_SIZE));
   const currentPage = Math.min(page, totalPages);
   const pageRows = records.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
-  const recent = campusEntries.slice().reverse().slice(0, 5);
 
   // ---------- Actions ----------
   function openEdit(e: Entry) {
+    if (!canEdit(e)) {
+      alert(lockMessage(e));
+      return;
+    }
     setForm({
       id: e.id,
       entry_date: e.entry_date,
@@ -360,6 +442,9 @@ export default function Ledger() {
   }
 
   async function saveEntry() {
+    // safety check: a campus user can never change another campus's entry
+    const original = entries.find((x) => x.id === form.id);
+    if (original && !canEdit(original)) return alert(lockMessage(original));
     if (!form.description.trim()) return alert("Description is required.");
     if (!form.entry_date) return alert("Please choose a date.");
     if (!form.campus) return alert("Please select a campus.");
@@ -371,7 +456,8 @@ export default function Ledger() {
       .from("ledger_entries")
       .update({
         entry_date: form.entry_date,
-                campus: isAdmin ? form.campus : myCampus,
+        // a campus user can never move an entry to another campus
+        campus: isAdmin ? form.campus : myCampus,
         description: form.description.trim(),
         type: form.type,
         category: form.category || null,
@@ -385,12 +471,14 @@ export default function Ledger() {
   }
 
   async function deleteEntry(e: Entry) {
+    if (!canEdit(e)) return alert(lockMessage(e, "delete"));
     if (!confirm(`Delete "${e.description}" (${money(e.amount)})? This cannot be undone.`)) return;
     const { error } = await supabase.from("ledger_entries").delete().eq("id", e.id);
     if (error) return alert("Could not delete: " + error.message);
     loadData();
   }
 
+  // Export only reads data, so it works for every campus
   function exportCSV(list: Entry[]) {
     if (list.length === 0) return alert("There are no records to export.");
     const esc = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
@@ -410,6 +498,7 @@ export default function Ledger() {
   // Bulk Upload adds ledger entries from a CSV file.
   // Header must contain: description, type, amount
   // Optional: date (or entry_date), campus, category
+  // A campus user can only upload entries into their own campus.
   async function handleBulkUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     e.target.value = "";
@@ -449,7 +538,8 @@ export default function Ledger() {
       const type = typeRaw === "income" ? "Income" : typeRaw === "expense" ? "Expense" : "";
       const amount = Number(get(iAmount).replace(/,/g, ""));
       const entry_date = get(iDate) ? normDate(get(iDate)) : todayISO;
-            const rowCampus = isAdmin ? get(iCampus) || campus : myCampus;
+      // a campus user's rows always go to their own campus
+      const rowCampus = isAdmin ? get(iCampus) || campus : myCampus;
       if (!description) return skipped.push(`Row ${n + 2}: description is missing`);
       if (!type) return skipped.push(`Row ${n + 2}: type must be Income or Expense`);
       if (!amount || amount <= 0) return skipped.push(`Row ${n + 2}: amount must be greater than 0`);
@@ -474,14 +564,8 @@ export default function Ledger() {
       alert("Upload failed: " + error.message);
       return;
     }
-    alert(`${out.length} entr${out.length === 1 ? "y" : "ies"} uploaded.` + (skipped.length ? `\n${skipped.length} row(s) skipped:\n` + skipped.slice(0, 8).join("\n") : ""));
+    alert(`${out.length} entr${out.length === 1 ? "y" : "ies"} uploaded` + (!isAdmin ? " into " + myCampus : "") + "." + (skipped.length ? `\n${skipped.length} row(s) skipped:\n` + skipped.slice(0, 8).join("\n") : ""));
     loadData();
-  }
-
-  function viewAll() {
-    setSearch("");
-    setFCategory("");
-    recordsRef.current?.scrollIntoView({ behavior: "smooth" });
   }
 
   const formCategories = categories.filter((c) => c.type === form.type);
@@ -490,61 +574,79 @@ export default function Ledger() {
   }
 
   return (
-    <main className="flex flex-col gap-3 p-4">
+        <main className="flex flex-col gap-3 px-4 pb-4 pt-2">
       <input ref={fileRef} type="file" accept=".csv" className="hidden" onChange={handleBulkUpload} />
 
-      {/* Top bar */}
-      <header className="flex h-12 items-center gap-4">
-        <div className={field + " flex flex-1 items-center gap-2 py-3"}>
-          <Search className="size-4 text-muted" />
-          <input
-            className="w-full bg-transparent outline-none"
-            placeholder="Search description, category, campus..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
-        </div>
-        <Bell className="size-5 text-navy" />
-        <div className="flex items-center gap-2">
-                    <div className="grid size-10 place-items-center rounded-full bg-navy text-white">{(profile?.fullName || "A").trim()[0]?.toUpperCase()}</div>
-          <div className="leading-tight">
-            <b className="text-sm">{profile?.fullName || "Admin"}</b>
-            <small className="block text-xs text-muted">{isAdmin ? "Administrator" : "Campus Staff"}</small>
-          </div>
-        </div>
-      </header>
+      
 
       {/* Title */}
       <section className="flex items-start justify-between gap-3">
         <h1 className="text-3xl font-bold text-navy">Ledger and Expenses</h1>
         <div className="flex flex-col items-end gap-2">
           <div className="flex items-center gap-2">
+            
             <div className={field + " flex items-center gap-1"}>
               <Calendar className="size-4" />
-              <input type="date" className="bg-transparent outline-none" value={from} max={to} onChange={(e) => e.target.value && setFrom(e.target.value)} />
+              <input
+                type="date"
+                className="bg-transparent outline-none"
+                value={from}
+                max={to}
+                onChange={(e) => {
+                  if (!e.target.value) return;
+                  setFrom(e.target.value);
+                  setPeriod("custom");
+                }}
+              />
               <span>-</span>
-              <input type="date" className="bg-transparent outline-none" value={to} min={from} onChange={(e) => e.target.value && setTo(e.target.value)} />
+              <input
+                type="date"
+                className="bg-transparent outline-none"
+                value={to}
+                min={from}
+                onChange={(e) => {
+                  if (!e.target.value) return;
+                  setTo(e.target.value);
+                  setPeriod("custom");
+                }}
+              />
             </div>
+            {/* every user gets the dropdown; a campus user starts on their own campus */}
                         <label className="flex items-center gap-1 rounded-lg bg-violet-600 px-3 py-1.5 text-white">
               <Building2 className="size-4" />
-              {isAdmin ? (
-                <select className="bg-transparent text-xs font-medium outline-none" value={campusSel} onChange={(e) => setCampusSel(e.target.value)}>
-                  <option value="" className="text-black">All Campuses</option>
-                  {campuses.map((c) => (
-                    <option key={c.name} value={c.name} className="text-black">{c.name}</option>
-                  ))}
-                </select>
-              ) : (
-                <span className="text-xs font-medium">{myCampus}</span>
-              )}
+              <select className="bg-transparent text-xs font-medium outline-none" value={campus} onChange={(e) => setCampusSel(e.target.value)}>
+                <option value="" className="text-black">All Campuses</option>
+                {campusList.map((c) => (
+                  <option key={c.name} value={c.name} className="text-black">{c.name}</option>
+                ))}
+              </select>
             </label>
+            <Bell className="size-5 text-navy" />
+            <div className="flex items-center gap-2">
+              <div className="grid size-10 place-items-center rounded-full bg-navy text-white">{(profile?.fullName || "A").trim()[0]?.toUpperCase()}</div>
+              <div className="leading-tight">
+                <b className="text-sm text-navy">{profile?.fullName || "Admin"}</b>
+                <small className="block text-xs text-slate-700">{isAdmin ? "Administrator" : "Campus Staff"}</small>
+              </div>
+            </div>
           </div>
           <div className="flex gap-2">
+            {/* Bulk Upload always saves into the user's own campus */}
             <button type="button" className={btn} onClick={() => fileRef.current?.click()}><Upload className="size-4" /> Bulk Upload</button>
             <button type="button" className={btn} onClick={() => exportCSV(records)}><Download className="size-4" /> Export</button>
           </div>
         </div>
       </section>
+
+      {viewingOthers && (
+        <section className="flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+          <Lock className="size-4 shrink-0" />
+          <span>
+            You are viewing {campus ? <b>{campus}</b> : <b>all campuses</b>}. You can only view the entries of other campuses.
+            Only the entries of <b>{myCampus}</b> can be edited or deleted.
+          </span>
+        </section>
+      )}
 
       <section className="grid grid-cols-[2fr_1fr] gap-3">
         {/* Left column */}
@@ -560,17 +662,17 @@ export default function Ledger() {
                     <s.icon className={"size-5 " + s.iconColor} />
                   </div>
                   <div>
-                    <h4 className="text-xs font-semibold text-navy">{s.title}</h4>
+                    <h4 className="text-sm font-semibold text-navy">{s.title}</h4>
                     <div className="text-xl font-bold text-navy">{show(s.value)}</div>
                     <div className="text-[0.65rem]">
                       {s.ch === null || loading ? (
-                        <span className="text-muted">No previous period data</span>
+                        <span className="text-slate-700">No previous period data</span>
                       ) : (
                         <>
                           <span className={"font-semibold " + (good ? "text-emerald-500" : "text-pinky")}>
                             {up ? "↑" : "↓"} {Math.abs(s.ch).toFixed(0)}%
                           </span>{" "}
-                          <span className="text-muted">vs previous period</span>
+                          <span className="text-slate-700">vs previous period</span>
                         </>
                       )}
                     </div>
@@ -578,6 +680,28 @@ export default function Ledger() {
                 </div>
               );
             })}
+          </div>
+                    <div className="grid grid-cols-2 gap-3">
+            <div className={card + " flex items-center gap-3"}>
+              <div className="grid size-12 shrink-0 place-items-center rounded-full bg-orange-100">
+                <Wallet className="size-5 text-orange-600" />
+              </div>
+              <div>
+                <h4 className="text-xs font-semibold text-navy">Owner Took</h4>
+                <div className="text-xl font-bold text-navy">{show(money(ownerTaken))}</div>
+                <div className="text-[0.65rem] text-slate-700">In the selected period</div>
+              </div>
+            </div>
+            <div className={card + " flex items-center gap-3"}>
+              <div className="grid size-12 shrink-0 place-items-center rounded-full bg-emerald-100">
+                <Scale className="size-5 text-emerald-600" />
+              </div>
+              <div>
+                <h4 className="text-xs font-semibold text-navy">Cash in Hand</h4>
+                <div className="text-xl font-bold text-navy">{show(money(cashInHand))}</div>
+                <div className="text-[0.65rem] text-slate-700">Balance after owner withdrawals</div>
+              </div>
+            </div>
           </div>
 
           {/* Trend + donut */}
@@ -591,14 +715,14 @@ export default function Ledger() {
                 </div>
               </div>
               {inRange.length === 0 ? (
-                <div className="grid h-32 place-items-center text-xs text-muted">No entries in this period.</div>
+                <div className="grid h-32 place-items-center text-xs text-slate-700">No entries in this period.</div>
               ) : (
                 <svg viewBox="0 0 300 130" className="w-full">
                   <polyline fill="none" stroke="#12c47a" strokeWidth="2" points={trend.map((t, i) => pt(i, t.income)).join(" ")} />
                   <polyline fill="none" stroke="#f5a623" strokeWidth="2" points={trend.map((t, i) => pt(i, t.expense)).join(" ")} />
                 </svg>
               )}
-              <div className="flex justify-between text-[0.55rem] text-muted">
+              <div className="flex justify-between text-[0.55rem] text-slate-700">
                 {trendLabels.map((t) => (
                   <span key={t.day}>{parse(t.day).toLocaleDateString("en-GB", { day: "2-digit", month: "short" })}</span>
                 ))}
@@ -615,7 +739,7 @@ export default function Ledger() {
                   </span>
                 </div>
                 <ul className="w-full space-y-1 text-[0.6rem]">
-                  {breakdown.length === 0 && <li className="text-center text-muted">No expenses in this period.</li>}
+                  {breakdown.length === 0 && <li className="text-center text-slate-700">No expenses in this period.</li>}
                   {breakdown.map((e) => (
                     <li key={e.name} className="flex items-center gap-1.5">
                       <i className="inline-block size-2 rounded-full" style={{ background: e.color }}></i>
@@ -625,83 +749,6 @@ export default function Ledger() {
                   ))}
                 </ul>
               </div>
-            </div>
-          </div>
-
-          {/* Ledger records */}
-          <div className={card} ref={recordsRef}>
-            <div className="mb-2 flex flex-wrap items-center gap-2">
-              <h3 className="mr-auto text-sm font-semibold text-navy">Ledger Records ({records.length})</h3>
-                            <select className={field} value={campus} onChange={(e) => setCampus(e.target.value)} disabled={!isAdmin}>
-                <option value="">All Campuses</option>
-                {campuses.map((c) => <option key={c.name} value={c.name}>{c.name}</option>)}
-              </select>
-              <select className={field} value={fCategory} onChange={(e) => setFCategory(e.target.value)}>
-                <option value="">All Categories</option>
-                {categories.map((c) => <option key={c.id} value={c.name}>{c.name}</option>)}
-              </select>
-              <div className={field + " flex items-center gap-1"}>
-                <Search className="size-3.5 text-muted" />
-                <input className="w-28 text-xs outline-none" placeholder="Search description..." value={search} onChange={(e) => setSearch(e.target.value)} />
-              </div>
-              <button type="button" onClick={() => exportCSV(records)} className="flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-brand">
-                <Download className="size-3.5" /> Export
-              </button>
-              <Link href="/ledger/new" className="flex items-center gap-1 rounded-lg bg-brand px-3 py-1.5 text-xs text-white">
-                <Plus className="size-3.5" /> Add Entry
-              </Link>
-            </div>
-
-            <table className="w-full text-left text-xs">
-              <thead className="bg-blue-50">
-                <tr>
-                  {["Date", "Campus", "Description", "Type", "Category", "Amount", "Balance", "Action"].map((h) => (
-                    <th key={h} className="p-2 font-semibold text-navy">{h}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {loading && <tr><td colSpan={8} className="p-4 text-center text-muted">Loading...</td></tr>}
-                {!loading && pageRows.length === 0 && (
-                  <tr><td colSpan={8} className="p-4 text-center text-muted">No entries found for this period.</td></tr>
-                )}
-                {pageRows.map((e) => (
-                  <tr key={e.id} className="border-b border-slate-100">
-                    <td className="p-2">{fmtDate(e.entry_date)}</td>
-                    <td className="p-2">{e.campus || "-"}</td>
-                    <td className="p-2">{e.description}</td>
-                    <td className="p-2"><span className={"rounded-full px-2.5 py-0.5 " + typePill[e.type]}>{e.type}</span></td>
-                    <td className="p-2">{e.category || "-"}</td>
-                    <td className="p-2">{money(e.amount)}</td>
-                    <td className="p-2">{money(balanceById.get(e.id) ?? 0)}</td>
-                    <td className="p-2">
-                      <span className="flex items-center gap-2 text-muted">
-                        <button type="button" onClick={() => openEdit(e)} aria-label="Edit entry"><Pencil className="size-4" /></button>
-                        <button type="button" onClick={() => deleteEntry(e)} aria-label="Delete entry"><Trash2 className="size-4 text-red-500" /></button>
-                      </span>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-
-            <div className="mt-3 flex items-center justify-end gap-1 text-xs text-muted">
-              <button type="button" disabled={currentPage === 1} onClick={() => setPage(currentPage - 1)} className="rounded-md border border-slate-300 bg-white px-2.5 py-1 disabled:opacity-40">‹</button>
-              {pageList(totalPages, currentPage).map((p, i) =>
-                p === "..." ? (
-                  <span key={"d" + i} className="px-1">...</span>
-                ) : (
-                  <button
-                    key={p}
-                    type="button"
-                    onClick={() => setPage(p as number)}
-                    className={"rounded-md border px-2.5 py-1 " + (p === currentPage ? "border-brand bg-brand text-white" : "border-slate-300 bg-white")}
-                  >
-                    {p}
-                  </button>
-                )
-              )}
-              <button type="button" disabled={currentPage === totalPages} onClick={() => setPage(currentPage + 1)} className="rounded-md border border-slate-300 bg-white px-2.5 py-1 disabled:opacity-40">›</button>
             </div>
           </div>
         </div>
@@ -722,50 +769,116 @@ export default function Ledger() {
                   </div>
                 </Link>
               ))}
-            </div>
-          </div>
-
-          <div className={card}>
-            <div className="mb-2 flex items-center">
-              <h3 className="mr-auto text-sm font-semibold text-navy">Recent Transactions</h3>
-              <button type="button" onClick={viewAll} className="text-xs text-brand">View All →</button>
-            </div>
-            <div className="flex flex-col">
-              {recent.length === 0 && <div className="py-3 text-center text-xs text-muted">No transactions yet.</div>}
-              {recent.map((e) => (
-                <div key={e.id} className="border-b border-slate-100 py-2 text-xs last:border-0">
-                  <div className="flex items-center justify-between">
-                    <b className="text-navy">{e.description}</b>
-                    <span className={"rounded-full px-2 py-0.5 text-[0.6rem] " + typePill[e.type]}>{e.type}</span>
-                  </div>
-                  <div className="mt-0.5 flex items-center justify-between text-[0.65rem] text-muted">
-                    <span>{fmtDate(e.entry_date)} · {e.campus || "-"} · {e.created_by || "-"}</span>
-                    <b className="text-navy">{money(e.amount)}</b>
-                  </div>
+                                        <Link href="/ledger/owner" className="flex items-center gap-3 rounded-lg bg-emerald-600 p-3 text-left text-white hover:opacity-90">
+                <Wallet className="size-5 shrink-0" />
+                <div>
+                  <b className="block text-xs">Today&apos;s Collection</b>
+                  <small className="text-sm font-bold">{show(money(todayCollection))}</small>
+                  <small className="block text-[0.6rem] opacity-90">Tap for owner withdrawals</small>
                 </div>
-              ))}
+              </Link>
             </div>
           </div>
-
-          <div className={card}>
-            <div className="mb-2 flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-navy">Monthly Overview</h3>
-              <Link href="/ledger/reports" className="text-xs text-brand">View Report →</Link>
-            </div>
-            <div className="flex h-24 items-end justify-around gap-2">
-              {monthly.map((m, i) => (
-                <div key={m.name + i} className="flex h-full flex-1 flex-col items-end justify-end gap-0.5">
-                  <div className="flex h-full w-full items-end gap-0.5">
-                    <div className="flex-1 rounded-t bg-emerald-500" style={{ height: Math.max((m.income / monthlyMax) * 100, m.income ? 3 : 0) + "%" }} title={"Income: " + money(m.income)} />
-                    <div className="flex-1 rounded-t bg-orange-400" style={{ height: Math.max((m.expense / monthlyMax) * 100, m.expense ? 3 : 0) + "%" }} title={"Expenses: " + money(m.expense)} />
-                  </div>
-                  <span className="text-[0.55rem] text-muted">{m.name}</span>
-                </div>
-              ))}
-            </div>
-          </div>
+                   
         </div>
       </section>
+
+    {/* Ledger records */}
+    <div className={card} ref={recordsRef}>
+      <div className="mb-2 flex flex-wrap items-center gap-2">
+        <h3 className="mr-auto text-sm font-semibold text-navy">Ledger Records ({records.length})</h3>
+        <select className={field} value={campus} onChange={(e) => setCampusSel(e.target.value)}>
+          <option value="">All Campuses</option>
+          {campusList.map((c) => <option key={c.name} value={c.name}>{c.name}</option>)}
+        </select>
+                <select className={field} value={period} onChange={(e) => changePeriod(e.target.value)}>
+          <option value="week">Last 7 Days</option>
+          <option value="month">Last 1 Month</option>
+          <option value="3months">Last 3 Months</option>
+          <option value="year">Last 1 Year</option>
+          <option value="custom">Custom Dates</option>
+        </select>
+        <select className={field} value={fCategory} onChange={(e) => setFCategory(e.target.value)}>
+          <option value="">All Categories</option>
+          {categories.map((c) => <option key={c.id} value={c.name}>{c.name}</option>)}
+        </select>
+        <div className={field + " flex items-center gap-1"}>
+          <Search className="size-3.5 text-slate-700" />
+          <input className="w-28 text-xs outline-none" placeholder="Search description..." value={search} onChange={(e) => setSearch(e.target.value)} />
+        </div>
+        <button type="button" onClick={() => exportCSV(records)} className="flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-brand">
+          <Download className="size-3.5" /> Export
+        </button>
+        {/* Add Entry always saves into the user's own campus (see the Add Expense page) */}
+        <Link href="/ledger/new" className="flex items-center gap-1 rounded-lg bg-brand px-3 py-1.5 text-xs text-white">
+          <Plus className="size-3.5" /> Add Entry
+        </Link>
+      </div>
+
+      <table className="w-full text-left text-xs">
+        <thead className="bg-blue-50">
+          <tr>
+            {["Date", "Campus", "Description", "Type", "Category", "Amount", "Balance", "Action"].map((h) => (
+              <th key={h} className="p-2 font-semibold text-navy">{h}</th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {loading && <tr><td colSpan={8} className="p-4 text-center text-slate-700">Loading...</td></tr>}
+          {!loading && pageRows.length === 0 && (
+            <tr><td colSpan={8} className="p-4 text-center text-slate-700">No entries found for this period.</td></tr>
+          )}
+          {pageRows.map((e) => (
+            <tr key={e.id} className="border-b border-slate-100">
+              <td className="p-2">{fmtDate(e.entry_date)}</td>
+              <td className="p-2">{e.campus || "-"}</td>
+              <td className="p-2">{e.description}</td>
+              <td className="p-2"><span className={"rounded-full px-2.5 py-0.5 " + typePill[e.type]}>{e.type}</span></td>
+              <td className="p-2">{e.category || "-"}</td>
+              <td className="p-2">{money(e.amount)}</td>
+              <td className="p-2">{money(balanceById.get(e.id) ?? 0)}</td>
+              <td className="p-2">
+                {canEdit(e) ? (
+                  <span className="flex items-center gap-2 text-slate-700">
+                    <button type="button" onClick={() => openEdit(e)} aria-label="Edit entry"><Pencil className="size-4" /></button>
+                    <button type="button" onClick={() => deleteEntry(e)} aria-label="Delete entry"><Trash2 className="size-4 text-red-500" /></button>
+                    <span className="text-[0.6rem] text-amber-600">{minutesLeft(e)} min left</span>
+                  </span>
+                ) : e.source_ref ? (
+                  <span className="flex items-center gap-1 text-[0.65rem] text-slate-700"><Lock className="size-3" /> Auto (salary)</span>
+                ) : ownsEntry(e) ? (
+                  <span className="flex items-center gap-1 text-[0.65rem] text-slate-700"><Lock className="size-3" /> Locked (1 hour over)</span>
+                ) : (
+                  <span className="flex items-center gap-1 text-[0.65rem] text-slate-700"><Lock className="size-3" /> View only</span>
+                )}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+
+      <p className="mt-2 text-[0.65rem] text-slate-700">An entry can be edited or deleted only within 1 hour of being added.</p>
+
+      <div className="mt-3 flex items-center justify-end gap-1 text-xs text-slate-700">
+        <button type="button" disabled={currentPage === 1} onClick={() => setPage(currentPage - 1)} className="rounded-md border border-slate-300 bg-white px-2.5 py-1 disabled:opacity-40">‹</button>
+        {pageList(totalPages, currentPage).map((p, i) =>
+          p === "..." ? (
+            <span key={"d" + i} className="px-1">...</span>
+          ) : (
+            <button
+              key={p}
+              type="button"
+              onClick={() => setPage(p as number)}
+              className={"rounded-md border px-2.5 py-1 " + (p === currentPage ? "border-brand bg-brand text-white" : "border-slate-300 bg-white")}
+            >
+              {p}
+            </button>
+          )
+        )}
+        <button type="button" disabled={currentPage === totalPages} onClick={() => setPage(currentPage + 1)} className="rounded-md border border-slate-300 bg-white px-2.5 py-1 disabled:opacity-40">›</button>
+      </div>
+    </div>
+
 
       {/* Edit entry (opened by the pencil icon) */}
       {editOpen && (
@@ -777,9 +890,9 @@ export default function Ledger() {
             </div>
             <div>
               <label className="mb-1 block font-medium text-navy">Campus *</label>
-              <select className={field + " w-full"} value={form.campus} onChange={(e) => setForm({ ...form, campus: e.target.value })} disabled={!isAdmin}>
-                <option value="">Select campus</option>
-                {campuses.map((c) => <option key={c.name} value={c.name}>{c.name}</option>)}
+              <select className={field + " w-full"} value={isAdmin ? form.campus : myCampus} onChange={(e) => setForm({ ...form, campus: e.target.value })} disabled={!isAdmin}>
+                {isAdmin && <option value="">Select campus</option>}
+                {(isAdmin ? campusList : campusList.filter((c) => sameText(c.name, myCampus))).map((c) => <option key={c.name} value={c.name}>{c.name}</option>)}
               </select>
             </div>
             <div className="col-span-2">

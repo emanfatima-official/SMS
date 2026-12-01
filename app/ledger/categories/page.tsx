@@ -115,7 +115,7 @@ export default function ExpenseCategories() {
           <div className="grid size-10 place-items-center rounded-full bg-navy text-white">A</div>
           <div className="leading-tight">
             <b className="text-sm">Admin</b>
-            <small className="block text-xs text-muted">Administrator</small>
+            <small className="block text-xs text-slate-700">Administrator</small>
           </div>
         </div>
       </header>
@@ -128,7 +128,7 @@ export default function ExpenseCategories() {
           </div>
           <div>
             <h1 className="text-xl font-bold text-navy">Expense Categories</h1>
-            <p className="text-xs text-muted">Manage and organize expense categories for better tracking and reporting.</p>
+            <p className="text-xs text-slate-700">Manage and organize expense categories for better tracking and reporting.</p>
           </div>
         </div>
         <Link href="/ledger" className="flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-navy">
@@ -146,7 +146,7 @@ export default function ExpenseCategories() {
             </button>
           </div>
           <div className={field + " mb-3"}>
-            <Search className="size-3.5 text-muted" />
+            <Search className="size-3.5 text-slate-700" />
             <input className={input} placeholder="Search categories..." value={search} onChange={(e) => setSearch(e.target.value)} />
           </div>
 
@@ -160,7 +160,7 @@ export default function ExpenseCategories() {
             </thead>
             <tbody>
               {filtered.length === 0 && (
-                <tr><td colSpan={4} className="p-3 text-center text-muted">No categories found.</td></tr>
+                <tr><td colSpan={4} className="p-3 text-center text-slate-700">No categories found.</td></tr>
               )}
               {filtered.map((c, i) => (
                 <tr key={c.id} className="border-b border-slate-100">
@@ -186,7 +186,7 @@ export default function ExpenseCategories() {
             </tbody>
           </table>
 
-          <div className="mt-3 flex items-center justify-between text-xs text-muted">
+          <div className="mt-3 flex items-center justify-between text-xs text-slate-700">
             <span>Showing {filtered.length} of {categories.length} entries</span>
           </div>
         </div>
@@ -204,7 +204,7 @@ export default function ExpenseCategories() {
             <div>
               <label className={label}>Select Icon *</label>
               <div className={field}>
-                <Smile className="size-3.5 text-muted" />
+                <Smile className="size-3.5 text-slate-700" />
                 <select className={input} value={form.icon} onChange={(e) => update("icon", e.target.value)}>
                   <option value="">Choose an icon</option>
                   <option value="wallet">💰 Wallet</option>
@@ -236,7 +236,7 @@ export default function ExpenseCategories() {
                   value={form.description}
                   onChange={(e) => update("description", e.target.value)}
                 />
-                <span className="absolute bottom-2 right-2 text-[0.6rem] text-muted">{form.description.length}/500</span>
+                <span className="absolute bottom-2 right-2 text-[0.6rem] text-slate-700">{form.description.length}/500</span>
               </div>
             </div>
           </div>

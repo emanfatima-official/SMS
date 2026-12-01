@@ -10,6 +10,8 @@ import {
 import { supabase } from "@/components/supabaseClient";
 import { GRADES } from "@/components/gradeData";
 import { useProfile } from "@/components/profileContext";
+import FeeRequestsPanel from "@/components/FeeRequestsPanel";
+import { currentPeriods } from "@/components/feeGenerator";
 
 interface Application {
   id: string;
@@ -31,6 +33,7 @@ const card = "rounded-xl bg-white p-3 shadow-sm";
 const field = "rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs outline-none";
 const btn = "flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-brand hover:bg-blue-50";
 
+const EDIT_WINDOW_MS = 60 * 60 * 1000; // edit sirf 1 ghanta
 const CAMPUSES = ["Bader Colony Campus", "Mega Road Campus", "Abbas Park Campus"];
 const STATUSES = ["Pending", "Approved", "Rejected"];
 
@@ -114,7 +117,7 @@ const appDay = (a: Application) => String(a.application_date || a.created_at || 
 
 // "3" or "Grade 3" both become "Grade 3". P.G, Nursery and Prep stay as they are.
 function normGrade(g: unknown): string {
-  const v = String(g ?? "").trim();
+  const v = String(g ?? "").trim().replace(/^class\s+/i, "");
   if (!v) return "";
   const m = v.match(/^(?:grade\s*)?(\d+)$/i);
   return m ? "Grade " + m[1] : v;
@@ -193,7 +196,7 @@ function Modal({ title, onClose, children }: { title: string; onClose: () => voi
         <div className="mb-3 flex items-center">
           <h3 className="mr-auto text-sm font-semibold text-navy">{title}</h3>
           <button type="button" onClick={onClose} aria-label="Close">
-            <X className="size-5 text-muted" />
+            <X className="size-5 text-slate-700" />
           </button>
         </div>
         {children}
@@ -224,7 +227,29 @@ export default function Admissions() {
   const [modal, setModal] = useState<null | "view" | "edit">(null);
   const [active, setActive] = useState<Application | null>(null);
   const [editForm, setEditForm] = useState<Record<string, string>>({});
-  const [busy, setBusy] = useState(false);
+   const [busy, setBusy] = useState(false);
+
+  // har 30 second baad time update hota hai, taake button refresh ke baghair lock ho jaye
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 30000);
+    return () => clearInterval(t);
+  }, []);
+
+  // 1 ghante ka window kab se shuru hua (Pending ho to null = abhi lock nahi)
+  function lockStart(a: Application): number | null {
+    if (normStatus(a.status) === "Pending" && !a.decided_at) return null;
+    const t = new Date(a.decided_at || a.created_at || "").getTime();
+    return isNaN(t) ? null : t;
+  }
+  function isLocked(a: Application) {
+    const s = lockStart(a);
+    return s !== null && now - s > EDIT_WINDOW_MS;
+  }
+  function minsLeft(a: Application) {
+    const s = lockStart(a);
+    return s === null ? null : Math.max(0, Math.ceil((EDIT_WINDOW_MS - (now - s)) / 60000));
+  }
 
   // report window
   const [repOpen, setRepOpen] = useState(false);
@@ -237,13 +262,23 @@ export default function Admissions() {
   const repCampus = rCampus;
 
   // every user receives the applications of ALL campuses (campus users get view only on the others)
-  async function loadApplications() {
-    const { data, error } = await supabase
-      .from("applications")
-      .select("*")
-      .order("created_at", { ascending: false });
-    if (error) console.log(error);
-    else setApplications((data as Application[]) || []);
+    async function loadApplications() {
+    const all: Application[] = [];
+    for (let p = 0; p < 100; p++) {
+      const { data, error } = await supabase
+        .from("applications")
+        .select("*")
+        .order("created_at", { ascending: false })
+        .order("id")
+        .range(p * 1000, p * 1000 + 999);
+      if (error) {
+        console.log(error);
+        break;
+      }
+      all.push(...((data as Application[]) || []));
+      if (!data || data.length < 1000) break;
+    }
+    setApplications(all);
   }
 
   useEffect(() => {
@@ -267,8 +302,12 @@ export default function Admissions() {
   }
 
   function openEdit(a: Application) {
-    if (!canEdit(a)) {
+        if (!canEdit(a)) {
       alert("You can only edit applications of your own campus.");
+      return;
+    }
+    if (isLocked(a)) {
+      alert("This application is locked. Edit is allowed only for 1 hour after approval.");
       return;
     }
     const form: Record<string, string> = {};
@@ -287,9 +326,14 @@ export default function Admissions() {
 
   async function saveEdit() {
     if (!active) return;
-    // safety check: a campus user can never change another campus's application
+        // safety check: a campus user can never change another campus's application
     if (!canEdit(active)) {
       alert("You can only edit applications of your own campus.");
+      return;
+    }
+    if (isLocked(active)) {
+      alert("This application is locked. Edit is allowed only for 1 hour after approval.");
+      setModal(null);
       return;
     }
     if (!(editForm.name || "").trim()) {
@@ -307,9 +351,9 @@ export default function Admissions() {
     });
     // a campus user can never move an application to another campus
     if (!isAdmin) payload.campus = myCampus;
-    // keep the decision date in step with the status (only if that column exists)
-    if (payload.status && payload.status !== active.status && "decided_at" in active) {
-      payload.decided_at = payload.status === "Pending" ? null : new Date().toISOString();
+        // decided_at sirf pehli dafa set hoga, wapas Pending karne par bhi reset nahi hoga
+    if (payload.status && payload.status !== "Pending" && !active.decided_at && "decided_at" in active) {
+      payload.decided_at = new Date().toISOString();
     }
     setBusy(true);
     const { error } = await supabase.from("applications").update(payload).eq("id", active.id);
@@ -383,7 +427,7 @@ export default function Admissions() {
     saveCSV("admission_applications.csv", visible);
   }
 
-  async function handleBulkUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    async function handleBulkUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file) return;
@@ -393,7 +437,17 @@ export default function Admissions() {
       alert("The CSV file needs a header row and at least one data row.");
       return;
     }
-    const header = table[0].map((h) => h.trim().toLowerCase().replace(/\s+/g, "_"));
+        // the names in your file are changed to the names the website uses
+    const alias: Record<string, string> = {
+      class: "grade",
+      father_phone: "mobile_number",
+      session: "session_year",
+      "cnic_/_b-form": "cnic",
+    };
+    const header = table[0].map((h) => {
+      const k = h.trim().toLowerCase().replace(/\s+/g, "_");
+      return alias[k] ?? k;
+    });
     if (!header.includes("name")) {
       alert("The header row must contain: name (optional: father_name, grade, campus, status, application_date and other columns of the applications table).");
       return;
@@ -402,6 +456,7 @@ export default function Admissions() {
     // only columns that really exist in the applications table are saved
     const allowed = new Set<string>(applications.length ? Object.keys(applications[0]) : DEFAULT_UPLOAD_COLS);
     const today = new Date().toISOString().slice(0, 10);
+    const sidIndex = header.indexOf("student_id");
 
     const out: Record<string, any>[] = [];
     for (const cols of table.slice(1)) {
@@ -413,28 +468,130 @@ export default function Admissions() {
       });
       if (!rec.name) continue;
       if (rec.grade) rec.grade = normGrade(rec.grade);
-      if (allowed.has("status")) rec.status = normStatus(rec.status);
-      if (allowed.has("campus")) {
-        // a campus user can only upload applications into their own campus
-        if (!isAdmin) rec.campus = myCampus;
-        else if (!rec.campus && campusFilter) rec.campus = campusFilter;
+      // the Student ID of the file becomes the registration number
+      if (!rec.registration_number && sidIndex >= 0 && (cols[sidIndex] ?? "").trim()) {
+        rec.registration_number = cols[sidIndex].trim();
       }
-      if (allowed.has("application_date") && !rec.application_date) rec.application_date = today;
+      // M / F become Boy / Girl, like the Add New Application form
+      const g = String(rec.gender ?? "").trim().toLowerCase();
+      if (["m", "male", "boy"].includes(g)) rec.gender = "Boy";
+      else if (["f", "female", "girl"].includes(g)) rec.gender = "Girl";
+      rec.status = "Pending";
+      // a campus user can only upload applications into their own campus
+      if (!isAdmin) rec.campus = myCampus;
+      else if (!rec.campus && campusFilter) rec.campus = campusFilter;
+      if (!rec.application_date) rec.application_date = today;
       out.push(rec);
     }
     if (out.length === 0) {
       alert("No valid rows found. Each row needs a name.");
       return;
     }
-    const { error } = await supabase.from("applications").insert(out);
-    if (error) {
-      alert("Upload failed: " + error.message);
+    if (out.some((r) => !r.campus)) {
+      alert("Some rows have no campus. Please choose a campus in the top dropdown (not All Campuses) and upload again.");
       return;
     }
-    alert(out.length + " application(s) uploaded" + (!isAdmin ? " into " + myCampus : "") + ".");
-    loadApplications();
-  }
 
+    setBusy(true);
+    try {
+      // 1) Application IDs: APP-0013, APP-0014 ...
+      const { data: last } = await supabase
+        .from("applications")
+        .select("application_number")
+        .not("application_number", "is", null)
+        .order("application_number", { ascending: false })
+        .limit(1);
+      let n = parseInt(String(last?.[0]?.application_number ?? "").replace(/\D/g, ""), 10) || 0;
+      out.forEach((r) => {
+        n++;
+        r.application_number = "APP-" + String(n).padStart(4, "0");
+      });
+
+      // 2) save the applications (500 at a time)
+      for (let i = 0; i < out.length; i += 500) {
+        const { error } = await supabase.from("applications").insert(out.slice(i, i + 500));
+        if (error) return alert("Upload failed: " + error.message);
+      }
+
+      // 3) save the students with the status "New Admission"
+      const studentRows = out.map((r) => ({
+        name: r.name,
+        father: r.father_name ?? "",
+        father_name: r.father_name ?? "",
+        grade: r.grade ?? "",
+        section: r.section ?? "",
+        campus: r.campus,
+        gender: r.gender ?? "",
+        status: "New Admission",
+        date_of_birth: r.date_of_birth ?? null,
+        phone: r.mobile_number ?? r.guardian_phone ?? "",
+        cnic: r.cnic ?? "",
+        roll_number: r.roll_no ?? "",
+        admission_date: today,
+        previous_school: r.previous_school ?? "",
+        registration_number: r.registration_number ?? "",
+        special_category: "None",
+        concession: 0,
+      }));
+      const created: any[] = [];
+      for (let i = 0; i < studentRows.length; i += 500) {
+        const { data, error } = await supabase
+          .from("students")
+          .insert(studentRows.slice(i, i + 500))
+          .select("id,name,grade,campus,roll_number");
+        if (error) return alert("The applications were saved, but the students could not be added: " + error.message);
+        created.push(...(data || []));
+      }
+
+      // 4) save the 3 fees of every student, from the Fee Structure
+      const { data: struct } = await supabase.from("fee_structure").select("*");
+      const byGrade: Record<string, any> = {};
+      (struct || []).forEach((r: any) => (byGrade[r.grade] = r));
+      const per = currentPeriods();
+      const feeRows: Record<string, any>[] = [];
+      let noFee = 0;
+      created.forEach((s: any) => {
+        const row = byGrade[s.grade];
+        if (!row) {
+          noFee++;
+          return;
+        }
+        [
+          
+          { fee_type: "Monthly Fee", amount: Number(row.monthly_fee) || 0, period: per.month },
+          { fee_type: "Annual Charges", amount: Number(row.annual_charges) || 0, period: per.session },
+        ]
+          .filter((f) => f.amount > 0)
+          .forEach((f) =>
+            feeRows.push({
+              student_id: s.id,
+              student_name: s.name,
+              grade: s.grade,
+              roll_no: s.roll_number ?? "",
+              campus: s.campus,
+              fee_type: f.fee_type,
+              amount: f.amount,
+              paid_amount: 0,
+              status: "Pending",
+              due_date: today,
+              period: f.period,
+            })
+          );
+      });
+      for (let i = 0; i < feeRows.length; i += 500) {
+        const { error } = await supabase.from("student_fees").insert(feeRows.slice(i, i + 500));
+        if (error) return alert("Applications and students were saved, but the fees could not be created: " + error.message);
+      }
+
+      alert(
+        `${out.length} application(s) uploaded. ${created.length} student(s) added.` +
+          (noFee > 0 ? ` ${noFee} student(s) have no class or no fee set for their class, so no fee was created for them.` : "")
+      );
+      loadApplications();
+    } finally {
+      setBusy(false);
+    }
+  }
   function printIdCards() {
     if (visible.length === 0) return alert("There are no applications to print.");
     if (!confirm(`Print ID cards for all ${visible.length} application(s) in the current list?`)) return;
@@ -511,33 +668,47 @@ export default function Admissions() {
   const editCampuses = isAdmin ? CAMPUSES : CAMPUSES.filter((c) => sameText(c, myCampus));
 
   return (
-    <main className="flex flex-col gap-3 p-4">
+        <main className="flex flex-col gap-3 px-4 pb-4 pt-2">
       <input ref={fileRef} type="file" accept=".csv" className="hidden" onChange={handleBulkUpload} />
 
-      <header className="flex h-12 items-center gap-4">
-        <input className={field + " flex-1 py-3"} placeholder="Search students, applications, or anything..." />
-        <Bell className="size-5 text-navy" />
-        <div className="flex items-center gap-2">
-          <div className="grid size-10 place-items-center rounded-full bg-navy text-white">
-            {(profile?.fullName || "A").trim()[0]?.toUpperCase()}
-          </div>
-          <div className="leading-tight">
-            <b className="text-sm">{profile?.fullName || "Admin"}</b>
-            <small className="block text-xs text-muted">{isAdmin ? "Administrator" : "Campus Staff"}</small>
-          </div>
-        </div>
-      </header>
+     
+      <FeeRequestsPanel />
 
       <section className="flex items-start justify-between gap-3">
         <div>
           <h1 className="text-3xl font-bold text-navy">Admission</h1>
-          <p className="text-sm text-muted">Manage and view all admission applications across branches and campuses.</p>
+          <p className="text-sm text-slate-700">Manage and view all admission applications across branches and campuses.</p>
         </div>
         <div className="flex flex-col items-end gap-2">
-          <div className="flex items-center gap-2">
-            <div className={field + " flex items-center gap-1 bg-white"}>
-              <Calendar className="size-3.5 text-muted" /> September 2025
+                   <div className="flex items-center gap-3">
+            
+           
+            <div className="relative">
+              <Bell className="size-5 text-navy" />
+              {pending > 0 && (
+                <span className="absolute -right-2 -top-2 grid size-4 place-items-center rounded-full bg-red-500 text-[0.55rem] text-white">
+                  {pending}
+                </span>
+              )}
             </div>
+            <div className="flex items-center gap-2">
+              <div className="grid size-10 place-items-center rounded-full bg-navy text-white">
+                {(profile?.fullName || "A").trim()[0]?.toUpperCase()}
+              </div>
+              <div className="leading-tight">
+                <b className="text-sm text-navy">{profile?.fullName || "Admin"}</b>
+                <small className="block text-xs text-slate-700">{isAdmin ? "Administrator" : "Campus Staff"}</small>
+              </div>
+            </div>
+          </div>
+                    <div className="flex items-center gap-2">
+            <div className={field + " flex items-center gap-1 bg-white py-2"}>
+              <Calendar className="size-3.5 text-slate-700" />
+              {new Date(now).toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" })}
+            </div>
+            {/* Bulk Upload always saves into the user's own campus */}
+            <button type="button" className={btn} onClick={() => fileRef.current?.click()}><Upload className="size-4" /> Bulk Upload</button>
+                        <button type="button" className={btn} onClick={exportCSV}><Download className="size-4" /> Export</button>
             {/* every user gets the dropdown; a campus user starts on their own campus */}
             <label className="flex items-center gap-1 rounded-lg bg-violet-600 px-3 py-1.5 text-white">
               <Building2 className="size-4" />
@@ -548,12 +719,6 @@ export default function Admissions() {
                 ))}
               </select>
             </label>
-          </div>
-          <div className="flex gap-2">
-            {/* Bulk Upload always saves into the user's own campus */}
-            <button type="button" className={btn} onClick={() => fileRef.current?.click()}><Upload className="size-4" /> Bulk Upload</button>
-            <button type="button" className={btn} onClick={exportCSV}><Download className="size-4" /> Export</button>
-            <button type="button" className={btn} onClick={printIdCards}><CreditCard className="size-4" /> ID Cards</button>
           </div>
         </div>
       </section>
@@ -575,8 +740,8 @@ export default function Admissions() {
               <s.icon className={"size-5 " + s.iconColor} />
             </div>
             <div>
-              <h4 className="text-xs font-semibold text-navy">{s.title}</h4>
-              <div className="text-2xl font-bold text-navy">{s.value}</div>
+              <h4 className="text-base font-semibold text-navy">{s.title}</h4>
+              <div className="text-4xl font-bold text-navy">{s.value}</div>
             </div>
           </div>
         ))}
@@ -603,7 +768,7 @@ export default function Admissions() {
               <div key={b.name} className="flex h-full flex-1 flex-col items-center justify-end">
                 <span className="text-xs font-semibold">{b.value}</span>
                 <div className="w-full rounded-t-md" style={{ height: (b.value / maxGrade) * 70 + "%", background: gradeColors[i % gradeColors.length] }} />
-                <span className="mt-0.5 text-[0.5rem] text-muted">{b.short}</span>
+                <span className="mt-0.5 text-[0.5rem] text-slate-700">{b.short}</span>
               </div>
             ))}
           </div>
@@ -646,7 +811,7 @@ export default function Admissions() {
           </thead>
           <tbody>
             {visible.length === 0 && (
-              <tr><td colSpan={7} className="p-3 text-center text-muted">No applications found.</td></tr>
+              <tr><td colSpan={7} className="p-3 text-center text-slate-700">No applications found.</td></tr>
             )}
             {visible.map((a, i) => (
               <tr key={a.id} className="border-b border-slate-100">
@@ -664,10 +829,15 @@ export default function Admissions() {
                 <td className="p-2">
                   <span className="flex items-center gap-3 text-brand">
                     <button type="button" onClick={() => openView(a)} aria-label="View application"><Eye className="size-4" /></button>
-                    {canEdit(a) ? (
-                      <button type="button" onClick={() => openEdit(a)} aria-label="Edit application"><Pencil className="size-4" /></button>
+                                       {!canEdit(a) ? (
+                      <span className="flex items-center gap-1 text-[0.65rem] text-slate-700"><Lock className="size-3" /> View only</span>
+                    ) : isLocked(a) ? (
+                      <span className="flex items-center gap-1 text-[0.65rem] text-slate-700"><Lock className="size-3" /> Locked</span>
                     ) : (
-                      <span className="flex items-center gap-1 text-[0.65rem] text-muted"><Lock className="size-3" /> View only</span>
+                      <span className="flex items-center gap-1">
+                        <button type="button" onClick={() => openEdit(a)} aria-label="Edit application"><Pencil className="size-4" /></button>
+                        {minsLeft(a) !== null && <small className="text-[0.6rem] text-slate-700">{minsLeft(a)}m left</small>}
+                      </span>
                     )}
                   </span>
                 </td>
@@ -683,14 +853,14 @@ export default function Admissions() {
           <div className="flex flex-col text-xs">
             {viewTable.header.map((h, i) => (
               <div key={h} className="flex justify-between gap-4 border-b border-slate-100 py-2 last:border-0">
-                <span className="text-muted">{h}</span>
+                <span className="text-slate-700">{h}</span>
                 <b className="text-right text-navy">{viewTable.rows[0][i] === "" ? "-" : viewTable.rows[0][i]}</b>
               </div>
             ))}
           </div>
           <div className="mt-4 flex justify-end gap-2">
             <button type="button" onClick={() => setModal(null)} className="rounded-lg border border-slate-300 bg-white px-4 py-1.5 text-xs text-navy">Close</button>
-            {canEdit(active) && (
+                        {canEdit(active) && !isLocked(active) && (
               <button type="button" onClick={() => openEdit(active)} className="rounded-lg bg-brand px-4 py-1.5 text-xs text-white">Edit</button>
             )}
           </div>
@@ -751,7 +921,7 @@ export default function Admissions() {
               <BarChart3 className="size-6 text-brand" />
               <div className="mr-auto">
                 <h3 className="text-xl font-bold text-navy">Admission Report</h3>
-                <p className="text-xs text-muted">Choose options, then download every column of the applications.</p>
+                <p className="text-xs text-slate-700">Choose options, then download every column of the applications.</p>
               </div>
               <button type="button" onClick={() => setRepOpen(false)} aria-label="Close"><X className="size-6 text-navy" /></button>
             </div>
@@ -804,7 +974,7 @@ export default function Admissions() {
                   <tr>{["#", "Application ID", "Student Name", "Class", "Campus", "Date", "Status"].map((h) => <th key={h} className="p-2 font-semibold text-navy">{h}</th>)}</tr>
                 </thead>
                 <tbody>
-                  {repList.length === 0 && <tr><td colSpan={7} className="p-4 text-center text-muted">No applications match these options.</td></tr>}
+                  {repList.length === 0 && <tr><td colSpan={7} className="p-4 text-center text-slate-700">No applications match these options.</td></tr>}
                   {repList.slice(0, 50).map((a, i) => (
                     <tr key={a.id} className="border-b border-slate-100">
                       <td className="p-2">{i + 1}</td>
@@ -819,7 +989,7 @@ export default function Admissions() {
                 </tbody>
               </table>
             </div>
-            {repList.length > 50 && <p className="mt-1 text-[0.65rem] text-muted">Preview shows the first 50. The downloaded file has all {repList.length}.</p>}
+            {repList.length > 50 && <p className="mt-1 text-[0.65rem] text-slate-700">Preview shows the first 50. The downloaded file has all {repList.length}.</p>}
 
             <div className="mt-5 flex justify-end gap-2">
               <button type="button" onClick={() => setRepOpen(false)} className="rounded-lg border border-slate-300 px-5 py-2 text-xs text-navy">Close</button>

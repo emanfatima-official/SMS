@@ -273,7 +273,7 @@ export default function NewClass() {
 
   return (
     <main className="flex flex-col gap-3 p-4">
-      <Link href="/classes" className="flex w-fit items-center gap-1 text-xs text-muted hover:text-brand">
+      <Link href="/classes" className="flex w-fit items-center gap-1 text-xs text-slate-700 hover:text-brand">
         <ArrowLeft className="size-4" /> Back to Classes
       </Link>
 
@@ -284,7 +284,7 @@ export default function NewClass() {
         </div>
         <div>
           <h1 className="text-xl font-bold text-navy">Add New Class</h1>
-          <p className="text-xs text-muted">Create a new class and assign subjects, teacher and students.</p>
+          <p className="text-xs text-slate-700">Create a new class and assign subjects, teacher and students.</p>
         </div>
       </section>
 
@@ -300,7 +300,7 @@ export default function NewClass() {
               <div>
                 <label className={label}>Campus *</label>
                 <div className={field + (isAdmin ? "" : " bg-slate-50")}>
-                  <Building2 className="size-3.5 text-muted" />
+                  <Building2 className="size-3.5 text-slate-700" />
                   {isAdmin ? (
                     <select className={input} value={form.campus} onChange={(e) => changeCampus(e.target.value)}>
                       <option value="">Select campus</option>
@@ -347,7 +347,7 @@ export default function NewClass() {
               </div>
               <div className="col-span-2">
                 <label className={label}>Academic Year *</label>
-                <div className={field}><Calendar className="size-3.5 text-muted" /><input className={input} value={form.academicYear} onChange={(e) => update("academicYear", e.target.value)} /></div>
+                <div className={field}><Calendar className="size-3.5 text-slate-700" /><input className={input} value={form.academicYear} onChange={(e) => update("academicYear", e.target.value)} /></div>
               </div>
             </div>
           </div>
@@ -361,7 +361,7 @@ export default function NewClass() {
               <div>
                 <label className={label}>Teacher *</label>
                 <div className={field}>
-                  <User className="size-3.5 text-muted" />
+                  <User className="size-3.5 text-slate-700" />
                   <input
                     className={input}
                     list="teacher-options"
@@ -394,7 +394,7 @@ export default function NewClass() {
                   Available Subjects{form.grade ? ` (${form.grade})` : ""}
                 </label>
                 <div className={field}>
-                  <BookOpen className="size-3.5 text-muted" />
+                  <BookOpen className="size-3.5 text-slate-700" />
                   <select
                     className={input}
                     value={subjectToAdd}
@@ -456,7 +456,7 @@ export default function NewClass() {
                 <label className={label}>Selected Subjects ({selectedSubjects.length})</label>
                 <div className="flex min-h-[2.5rem] flex-col rounded-lg border border-slate-200">
                   {selectedSubjects.length === 0 && (
-                    <div className="p-3 text-center text-[0.7rem] text-muted">No subjects added yet.</div>
+                    <div className="p-3 text-center text-[0.7rem] text-slate-700">No subjects added yet.</div>
                   )}
                   {selectedSubjects.map((name) => {
                     const s = subjectMeta[name] || DEFAULT_META;
@@ -503,7 +503,7 @@ export default function NewClass() {
                 ["Students", "0 Students"],
               ].map(([k, v]) => (
                 <div key={k} className="flex justify-between border-b border-slate-100 py-2 last:border-0">
-                  <span className="text-muted">{k}</span>
+                  <span className="text-slate-700">{k}</span>
                   <b className="text-navy">{v}</b>
                 </div>
               ))}

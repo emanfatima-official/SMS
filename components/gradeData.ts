@@ -2,33 +2,44 @@ export const GRADES = [
   "P.G",
   "Nursery",
   "Prep",
-  "Grade 1",
-  "Grade 2",
-  "Grade 3",
-  "Grade 4",
-  "Grade 5",
-  "Grade 6",
-  "Grade 7",
-  "Grade 8",
-  "Grade 9",
-  "Grade 10",
+  "One",
+  "Two",
+  "Three",
+  "Four",
+  "Five",
+  "Six",
+  "Seven",
+  "Eight",
+  "Nine",
+  "Ten",
 ];
 
-// Badge / class code ke liye chhota naam: P.G -> PG, Nursery -> N, Prep -> P, Grade 3 -> 3
+const WORDS = ["One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten"];
+
+// Badge / class code: P.G -> PG, Nursery -> N, Prep -> P, One -> 1, Ten -> 10
 export function gradeShort(g: string) {
+  const v = normGrade(g);
+  const i = WORDS.indexOf(v);
+  if (i >= 0) return String(i + 1);
   const m = String(g ?? "").match(/\d+/);
   if (m) return m[0];
-  if (g === "P.G") return "PG";
-  if (g === "Nursery") return "N";
-  if (g === "Prep") return "P";
+  if (v === "P.G") return "PG";
+  if (v === "Nursery") return "N";
+  if (v === "Prep") return "P";
   return "";
 }
 
-// Old records may have only a number (3) or "Class 3". All become "Grade 3".
-// P.G, Nursery and Prep stay as they are.
+// Every spelling becomes the class name that is saved in the database:
+// "Grade 3", "Class 3", "3" or "three" -> "Three"; "prep" -> "Prep"; P.G and Nursery stay as they are.
 export function normGrade(g: unknown): string {
   const v = String(g ?? "").trim();
   if (!v) return "";
-  const m = v.match(/^(?:grade|class)?\s*(\d+)$/i);
-  return m ? "Grade " + m[1] : v;
+  const num = v.match(/^(?:grade|class)?\s*(\d+)$/i);
+  if (num) {
+    const n = Number(num[1]);
+    return n >= 1 && n <= 10 ? WORDS[n - 1] : v;
+  }
+  const word = v.replace(/^(?:grade|class)\s+/i, "");
+  const hit = GRADES.find((x) => x.toLowerCase() === word.toLowerCase());
+  return hit ?? v;
 }

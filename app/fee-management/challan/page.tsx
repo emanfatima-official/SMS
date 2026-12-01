@@ -9,13 +9,18 @@ import { GRADES, normGrade } from "@/components/gradeData";
 import { campuses } from "@/components/campusData";
 import { ensureFees } from "@/components/feeGenerator";
 import { SPECIAL_DISCOUNT, isSpecial } from "@/components/feeRules";
+import { useProfile } from "@/components/profileContext";
+import { VoucherCard, VoucherData, useCurrentSession } from "@/components/FeeVoucher";
+import { SchoolInfo, useSchoolInfo } from "@/components/useSchoolInfo";
+import { summarizeMonthly } from "@/components/feeVoucherData";
+import { reserveChallanNumbers } from "@/components/challanNumbers";
 
 const TEMPLATES = ["School Fee Challan", "Tuition Fee Challan"];
 
 const COPIES = [
   {
-    title: "Copy 1 - Bank Copy",
-    head: "Instructions for Bank:",
+    title: "Copy 1 - Student Copy",
+    head: "Instructions for Student:",
     border: "#93c5fd",
     bg: "#dbeafe",
     notes: ["Accept this challan with the total amount.", "Do not write anything on the challan.", "Keep the bank's receipt as proof of payment."],
@@ -123,6 +128,54 @@ const nameOf = (s: any) => String(s?.name ?? s?.full_name ?? s?.student_name ?? 
 const fatherOf = (s: any) => String(s?.father_name ?? s?.father ?? "");
 const rollOf = (s: any) => String(s?.roll_number ?? s?.roll_no ?? "");
 
+function fineMonthNames(rows: any[]) {
+  const months = new Map<string, string>();
+  const monthLabels = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+  for (const row of rows || []) {
+    const raw = [row?.fee_month, row?.month, row?.for_month, row?.month_name, row?.due_date, row?.date, row?.period]
+      .find((v) => v !== null && v !== undefined && String(v).trim() !== "");
+    if (!raw) continue;
+
+    const value = String(raw).trim();
+    let d: Date | null = null;
+
+    if (/^\d{4}-\d{2}$/.test(value)) {
+      const [y, m] = value.split("-");
+      d = new Date(Number(y), Number(m) - 1, 1);
+    } else if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+      d = new Date(value + "T12:00:00");
+    } else if (/^\d{4}\/\d{2}(\/\d{2})?$/.test(value)) {
+      const [y, m, day] = value.split(/[\/]/);
+      d = new Date(Number(y), Number(m) - 1, Number(day || 1));
+    } else if (/^[A-Za-z]{3,9}\s*\d{4}$/i.test(value)) {
+      d = new Date(value + " 1");
+    } else if (/^[A-Za-z]{3,9}$/i.test(value)) {
+      const mon = monthLabels.findIndex((m) => m.toLowerCase() === value.slice(0, 3).toLowerCase());
+      if (mon >= 0) {
+        d = new Date(new Date().getFullYear(), mon, 1);
+      }
+    } else if (/\d{4}/.test(value)) {
+      d = new Date(value);
+    }
+
+    if (!d || Number.isNaN(d.getTime())) continue;
+
+    const key = `${d.getFullYear()}-${d.getMonth()}`;
+    if (!months.has(key)) {
+      months.set(key, `${monthLabels[d.getMonth()]} ${d.getFullYear()}`);
+    }
+  }
+
+  return Array.from(months.values()).sort((a, b) => {
+    const [ma, ya] = a.split(" ");
+    const [mb, yb] = b.split(" ");
+    const da = new Date(Number(ya), monthLabels.indexOf(ma), 1);
+    const db = new Date(Number(yb), monthLabels.indexOf(mb), 1);
+    return da.getTime() - db.getTime();
+  }).join(", ");
+}
+
 // Today's date (like: Wednesday, 14 October 2026)
 function DateNow() {
   const [now, setNow] = useState<Date | null>(null);
@@ -139,7 +192,7 @@ function DateNow() {
     ? now.toLocaleDateString("en-US", { weekday: "long" }) + ", " + now.toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" })
     : "";
   return (
-    <div className="flex shrink-0 items-center gap-2 whitespace-nowrap text-sm text-muted">
+    <div className="flex shrink-0 items-center gap-2 whitespace-nowrap text-sm text-slate-700">
       <Calendar className="size-5 text-brand" /> {date}
     </div>
   );
@@ -174,10 +227,10 @@ interface ChallanInfo {
   heads: { name: string; amount: number }[];
   total: number;
   special: boolean;
-  category: string;
+   category: string;
   concession: number;
+  fineMonths: string; // <-- naya
 }
-
 // One student's challan: the copies are printed side by side (Bank, Student, School)
 function ChallanCopies({ d, copies, id }: { d: ChallanInfo; copies: number; id?: string }) {
   const shown = COPIES.slice(0, copies);
@@ -265,7 +318,48 @@ function ChallanCopies({ d, copies, id }: { d: ChallanInfo; copies: number; id?:
                 Authorized Signature
               </div>
             </div>
+
+            {d.fineMonths ? <div className="mt-2 text-center text-[0.75rem] font-bold text-navy">Fine for: {d.fineMonths}</div> : null} {/* <-- naya */}
           </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+const VOUCHER_LABELS = ["Bank Copy", "Student Copy", "School Copy"];
+
+// Cut line between two vouchers
+function CutLine() {
+  return (
+    <div
+      style={{
+        display: "flex",
+        alignItems: "center",
+        gap: 6,
+        color: "#64748b",
+        fontSize: 11,
+        lineHeight: 1,
+        breakInside: "avoid",
+      }}
+    >
+      <span style={{ fontSize: 14 }}>✂</span>
+      <div style={{ flex: 1, borderTop: "1.5px dashed #64748b" }} />
+      <span style={{ fontSize: 9, letterSpacing: 0.5 }}>CUT HERE</span>
+      <div style={{ flex: 1, borderTop: "1.5px dashed #64748b" }} />
+    </div>
+  );
+}
+
+// One student's voucher: the copies are printed one below the other (A4 portrait)
+function VoucherCopies({ d, copies, id, school, session }: { d: VoucherData; copies: number; id?: string; school: SchoolInfo; session: string }) {
+  const labels = copies === 1 ? ["Student Copy"] : VOUCHER_LABELS.slice(0, copies);
+  return (
+        <div id={id} style={{ display: "grid", gap: 14 }}>
+      {labels.map((l, i) => (
+        <div key={l} style={{ display: "grid", gap: 10 }}>
+          <VoucherCard data={d} school={school} session={session} label={l} />
+          {i < labels.length - 1 && <CutLine />}
         </div>
       ))}
     </div>
@@ -287,11 +381,11 @@ function buildBulk(list: any[], fees: any[], dueOverride: string) {
     }
   });
 
-  const items: ChallanInfo[] = [];
+  const items: VoucherData[] = [];
   let skipped = 0;
   list.forEach((s) => {
     const rows = [
-      ...(byId.get(String(s.id)) || []),
+      ...(byId.get(String(s.id ?? "")) || []),
       ...(byName.get(nameOf(s).trim().toLowerCase()) || []).filter((r) => !r.roll_no || sameText(r.roll_no, rollOf(s))),
     ];
     const total = rows.reduce((t, r) => t + pendingOf(r), 0);
@@ -300,22 +394,26 @@ function buildBulk(list: any[], fees: any[], dueOverride: string) {
       return;
     }
     const dues = rows.map((r) => String(r.due_date || "").slice(0, 10)).filter(Boolean).sort();
-    const campus = String(s.campus ?? "");
     const category = String(s.special_category ?? "");
+    const sum = summarizeMonthly(rows);
     items.push({
-      no: challanNo(String(s.id)),
-      name: nameOf(s),
-      reg: String(s.registration_number || "-"),
-      roll: rollOf(s) || "-",
-      gradeNo: normGrade(s.grade) || "-",
-      father: fatherOf(s) || "-",
+      no: "", // filled in by printClass from the database counter
+      registrationno: String(s.registration_number ?? ""),
+      campus: String(s.campus ?? ""),
+      rollNo: rollOf(s) || "-",
+      studentName: nameOf(s),
+      fatherName: fatherOf(s) || "-",
+      className: normGrade(s.grade) || "-",
+      section: String(s.section ?? ""),
       dueDate: dueOverride || dues[0] || toISO(new Date()),
-      campusLabel: campus ? (/campus/i.test(campus) ? campus : campus + " Campus") : "",
-      heads: [{ name: "Monthly Fee", amount: total }],
+      feeMonth: sum.feeMonth,
+      feeMonthName: sum.feeMonthName,
+      tuitionFee: sum.tuitionFee,
+      pendingMonthNames: sum.pendingMonthNames,
+      dueAmount: sum.dueAmount,
+      arrears: 0,
       total,
-      special: isSpecial(category),
-      category,
-      concession: Number(s.concession) || SPECIAL_DISCOUNT,
+      special: isSpecial(category) ? { category, concession: Number(s.concession) || SPECIAL_DISCOUNT } : null,
     });
   });
   return { items, skipped };
@@ -329,16 +427,25 @@ export default function GenerateChallan() {
   const [listOpen, setListOpen] = useState(false);
   const [studentId, setStudentId] = useState("");
   const [template, setTemplate] = useState(TEMPLATES[0]);
-  const [copies, setCopies] = useState(3);
+  const [copies, setCopies] = useState(1);
 
   // print the challans of a whole class
-  const [bkCampus, setBkCampus] = useState("");
+    // the whole-class print starts on the user's own campus (a campus user can still choose another campus)
+  const { isAdmin, campus: myCampus } = useProfile();
+  const [bkCampusSel, setBkCampusSel] = useState<string | null>(null);
+  const bkCampus = bkCampusSel ?? (isAdmin ? "" : myCampus);
+  const setBkCampus = (v: string) => setBkCampusSel(v);
   const [bkClass, setBkClass] = useState("");
   const [bkSection, setBkSection] = useState("");
-  const [bkCopies, setBkCopies] = useState(3);
+  const [bkCopies, setBkCopies] = useState(1);
   const [bkBusy, setBkBusy] = useState("");
-  const [bkItems, setBkItems] = useState<ChallanInfo[] | null>(null);
+  const [bkItems, setBkItems] = useState<VoucherData[] | null>(null);
   const [bkMsg, setBkMsg] = useState("");
+  // the voucher number of the student that was printed last (from the database counter)
+  const [issuedNo, setIssuedNo] = useState("");
+  // loaded once here and passed to every voucher (a class print can have hundreds)
+  const school = useSchoolInfo();
+  const session = useCurrentSession();
 
   useEffect(() => {
     async function load() {
@@ -376,13 +483,13 @@ export default function GenerateChallan() {
     .filter((s) => !q || [nameOf(s), rollOf(s), fatherOf(s), String(s.registration_number ?? "")].some((v) => v.toLowerCase().includes(q)))
     .slice(0, 8);
 
-  const student = students.find((s) => String(s.id) === studentId);
+  const student = students.find((s) => String(s.registration_number ?? "") === studentId);
 
   // ---------- Fee of the selected student: only the unpaid MONTHLY fee ----------
   const studentFees = student
     ? fees.filter(
         (r) =>
-          (r.student_id && String(r.student_id) === String(student.id)) ||
+          (r.student_id && String(r.student_id) === String(student.id ?? "")) ||
           (!r.student_id && sameText(r.student_name, nameOf(student)) && (!r.roll_no || sameText(r.roll_no, rollOf(student))))
       )
     : [];
@@ -398,7 +505,6 @@ export default function GenerateChallan() {
 
   const dues = usable.map((r) => String(r.due_date || "").slice(0, 10)).filter(Boolean).sort();
   const dueDate = dues[0] || toISO(new Date());
-  const no = student ? challanNo(String(student.id)) : "";
 
   const campus = String(student?.campus ?? "");
   const campusLabel = campus ? (/campus/i.test(campus) ? campus : campus + " Campus") : "";
@@ -412,31 +518,43 @@ export default function GenerateChallan() {
 
   function pick(id: string) {
     setStudentId(id);
+    setIssuedNo("");
     setListOpen(false);
     setSearch("");
   }
 
-  function printChallan() {
+  async function printChallan() {
     if (!student) return alert("Please select a student first.");
     if (heads.length === 0) return alert("This student has no pending monthly fee.");
-    window.print();
+    // every print takes a new number from the database counter
+    try {
+      setIssuedNo((await reserveChallanNumbers(1))[0]);
+    } catch (e) {
+      return alert("Could not create the voucher number: " + (e instanceof Error ? e.message : String(e)));
+    }
+    setTimeout(() => window.print(), 300); // lets the number appear on the voucher first
   }
 
-  const info: ChallanInfo | null = student
+  const sum = summarizeMonthly(usable);
+  const info: VoucherData | null = student
     ? {
-        no,
-        name: nameOf(student),
-        reg: String(student.registration_number || "-"),
-        roll: rollOf(student) || "-",
-        gradeNo: gradeNo || "-",
-        father: fatherOf(student) || "-",
+        no: issuedNo || "On print",
+        registrationno: String(student.registration_number ?? ""),
+        campus: String(student.campus ?? ""),
+        rollNo: rollOf(student) || "-",
+        studentName: nameOf(student),
+        fatherName: fatherOf(student) || "-",
+        className: gradeNo || "-",
+        section: String(student.section ?? ""),
         dueDate,
-        campusLabel,
-        heads,
+        feeMonth: sum.feeMonth,
+        feeMonthName: sum.feeMonthName,
+        tuitionFee: sum.tuitionFee,
+        pendingMonthNames: sum.pendingMonthNames,
+        dueAmount: sum.dueAmount,
+        arrears: 0,
         total,
-        special,
-        category,
-        concession,
+        special: special ? { category, concession } : null,
       }
     : null;
 
@@ -456,13 +574,25 @@ export default function GenerateChallan() {
     // 1) the monthly fee of the month, from the Fee Structure
     for (let i = 0; i < list.length; i += 8) {
       setBkBusy(`Preparing fees ${Math.min(i + 8, list.length)}/${list.length}...`);
-      await Promise.all(list.slice(i, i + 8).map((s) => ensureFees(s)));
+           // new monthly fee records are created only for the user's own campus (the admin: every campus)
+      await Promise.all(list.slice(i, i + 8).map((s) => (isAdmin || sameText(s.campus, myCampus) ? ensureFees(s) : Promise.resolve())));
     }
     // 2) read the fees again and build the challans
     setBkBusy("Preparing challans...");
     const fresh = await fetchAll("student_fees");
     setFees(fresh);
     const { items, skipped } = buildBulk(list, fresh, toISO(new Date())); // the date printed on the challans is today's date
+    if (items.length > 0) {
+      try {
+        const numbers = await reserveChallanNumbers(items.length);
+        items.forEach((it, i) => {
+          it.no = numbers[i];
+        });
+      } catch (e) {
+        setBkBusy("");
+        return setBkMsg("Could not create the voucher numbers: " + (e instanceof Error ? e.message : String(e)));
+      }
+    }
     setBkBusy("");
     setBkMsg(
       items.length === 0
@@ -475,7 +605,7 @@ export default function GenerateChallan() {
   return (
     <main className="flex flex-col gap-4 p-5" data-bulk={bkItems ? "1" : "0"}>
       <style>{`
-        @page { size: A4 landscape; margin: 8mm; }
+                @page { size: A4 portrait; margin: 4mm; }
         @media print {
           body * { visibility: hidden !important; }
           #challan-print, #challan-print * { visibility: visible !important; }
@@ -483,8 +613,8 @@ export default function GenerateChallan() {
           * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
           .bulk-print { display: block !important; position: absolute; left: 0; top: 0; width: 100%; }
           .bulk-print, .bulk-print * { visibility: visible !important; }
-          .bulk-item { break-after: page; page-break-after: always; break-inside: avoid; }
-          .bulk-item:last-child { break-after: auto; page-break-after: auto; }
+          .bulk-item { break-inside: avoid; page-break-inside: avoid; }
+                             .bulk-item + .bulk-item { margin-top: 6px; }
           main[data-bulk="1"] #challan-print { display: none !important; }
         }
         .bulk-print { display: none; }
@@ -511,7 +641,7 @@ export default function GenerateChallan() {
         <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0 flex-1">
             <h2 className="text-base font-semibold text-navy">Print Challans for a Whole Class</h2>
-            <p className="text-xs text-muted">
+            <p className="text-xs text-slate-700">
               Use this at the start of every month. The monthly fee of each student is created if it is missing, then one challan per student is printed, class by class.
             </p>
           </div>
@@ -570,7 +700,12 @@ export default function GenerateChallan() {
           </button>
         </div>
         {bkBusy && <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">{bkBusy}</p>}
-        {bkMsg && <p className="mt-3 rounded-lg bg-sky-50 px-3 py-2 text-xs text-navy">{bkMsg}</p>}
+               {bkMsg && <p className="mt-3 rounded-lg bg-sky-50 px-3 py-2 text-xs text-navy">{bkMsg}</p>}
+        {!isAdmin && !!bkCampus && !sameText(bkCampus, myCampus) && (
+          <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">
+            Monthly fee records are created only for <b>{myCampus}</b>. For other campuses, challans are printed only for students who already have a pending monthly fee.
+          </p>
+        )}
       </section>
 
       {/* Select student */}
@@ -595,12 +730,12 @@ export default function GenerateChallan() {
             <>
               <div className="fixed inset-0 z-10" onClick={() => setListOpen(false)} />
               <div className="absolute left-0 right-0 top-12 z-20 max-h-72 overflow-y-auto rounded-lg border border-slate-200 bg-white shadow-lg">
-                {loading && <div className="p-3 text-center text-xs text-muted">Loading...</div>}
-                {!loading && matches.length === 0 && <div className="p-3 text-center text-xs text-muted">No students found.</div>}
+                {loading && <div className="p-3 text-center text-xs text-slate-700">Loading...</div>}
+                {!loading && matches.length === 0 && <div className="p-3 text-center text-xs text-slate-700">No students found.</div>}
                 {matches.map((s) => (
                   <button key={s.id} type="button" onClick={() => pick(String(s.id))} className="flex w-full items-center justify-between gap-3 border-b border-slate-100 px-3 py-2 text-left text-xs hover:bg-blue-50">
                     <span className="text-navy">{nameOf(s)}</span>
-                    <span className="text-muted">
+                    <span className="text-slate-700">
                       {normGrade(s.grade)} {s.registration_number ? "| Reg " + s.registration_number : ""} {rollOf(s) ? "| Roll " + rollOf(s) : ""} {s.campus ? "| " + s.campus : ""}
                     </span>
                   </button>
@@ -612,7 +747,7 @@ export default function GenerateChallan() {
       </section>
 
       {!student ? (
-        <section className="rounded-xl bg-white p-10 text-center text-sm text-muted shadow-sm">
+        <section className="rounded-xl bg-white p-10 text-center text-sm text-slate-700 shadow-sm">
           Select a student to see the fee challan.
         </section>
       ) : (
@@ -686,16 +821,22 @@ export default function GenerateChallan() {
           )}
 
           {/* Challan copies */}
-          {info && <ChallanCopies id="challan-print" d={info} copies={copies} />}
+          {info && <VoucherCopies id="challan-print" d={info} copies={copies} school={school} session={session} />}
         </>
       )}
 
       {/* All challans of the class (only visible in the print window) */}
       {bkItems && (
         <div className="bulk-print">
-          {bkItems.map((d) => (
+          {bkItems.map((d, i) => (
             <div key={d.no} className="bulk-item">
-              <ChallanCopies d={d} copies={bkCopies} />
+              <VoucherCopies d={d} copies={bkCopies} school={school} session={session} />
+              {/* cut line between one student's challan and the next */}
+              {i < bkItems.length - 1 && (
+                                <div style={{ padding: "7px 0 4px" }}>
+                  <CutLine />
+                </div>
+              )}
             </div>
           ))}
         </div>

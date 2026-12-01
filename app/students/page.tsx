@@ -26,6 +26,7 @@ import {
   GraduationCap,
   Lock,
   X,
+  ArrowDownCircle,
 } from "lucide-react";
 import { campuses as allCampuses } from "@/components/campusData";
 import { supabase } from "@/components/supabaseClient";
@@ -53,7 +54,7 @@ interface Student {
 }
 
 const card = "rounded-xl bg-white p-4 shadow-sm";
-const btn = "flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-brand hover:bg-blue-50";
+const btn = "flex w-36 items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-brand hover:bg-blue-50";
 const field = "rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs outline-none";
 const barColors = ["#0b3fa8", "#1a8cff", "#9b4dff", "#12c47a", "#f5a623", "#ef4444"];
 const avatarColors = ["#1a6dff", "#12c47a", "#f5a623", "#ef4444", "#9b4dff", "#0ea5e9", "#14b8a6", "#ec4899"];
@@ -141,21 +142,39 @@ export default function Students() {
   const [selected, setSelected] = useState<string[]>([]);
   const [menuId, setMenuId] = useState<string | null>(null);
 
-  const [modal, setModal] = useState<null | "view" | "edit">(null);
+  const [modal, setModal] = useState<null | "view" | "edit" | "demote">(null);
   const [active, setActive] = useState<Student | null>(null);
   const [editForm, setEditForm] = useState({ name: "", father: "", grade: "", section: "", gender: "Boy", status: "Active", campus: "" });
   const [busy, setBusy] = useState(false);
 
+  // Demotion window
+  const [demoteClass, setDemoteClass] = useState("");
+  const [demoteSection, setDemoteSection] = useState("");
+  const [demoteIds, setDemoteIds] = useState<string[]>([]);
+
   async function loadData() {
     setLoading(true);
-    // all campuses are loaded, because every user may view every campus
-    let aq = supabase.from("applications").select("status");
     // the notification count shows the pending applications of the user's own campus
+    let aq = supabase.from("applications").select("id", { count: "exact", head: true }).eq("status", "Pending");
     if (!isAdmin) aq = aq.ilike("campus", myCampus);
-    const [s, a] = await Promise.all([supabase.from("students").select("*"), aq]);
-    if (s.error) console.log(s.error);
-    else setRows((s.data || []) as Row[]);
-    if (!a.error) setPendingApps((a.data || []).filter((x: Row) => x.status === "Pending").length);
+
+    // the database sends at most 1000 rows at a time, so the students are read page by page
+    const allStudents: Row[] = [];
+    let studentError: any = null;
+    for (let p = 0; p < 40; p++) {
+      const { data, error } = await supabase.from("students").select("*").order("id").range(p * 1000, p * 1000 + 999);
+      if (error) {
+        studentError = error;
+        break;
+      }
+      allStudents.push(...((data || []) as Row[]));
+      if (!data || data.length < 1000) break;
+    }
+    const a = await aq;
+
+    if (studentError) console.log(studentError);
+    else setRows(allStudents);
+    if (!a.error) setPendingApps(a.count || 0);
     setLoading(false);
   }
 
@@ -211,7 +230,10 @@ export default function Students() {
       (!fClass || s.grade === fClass) &&
       (!fSection || s.section === fSection) &&
       (!fGender || s.gender === fGender) &&
-      (!fStatus || s.status.toLowerCase() === fStatus.toLowerCase())
+      (!fStatus ||
+        s.status.toLowerCase() === fStatus.toLowerCase() ||
+        (fStatus.toLowerCase() === "inactive" &&
+          !["active", "new admission"].includes(s.status.toLowerCase())))
     );
   });
 
@@ -222,13 +244,37 @@ export default function Students() {
   // a campus user who is looking at another campus (or at all campuses) gets a notice
   const viewingOthers = !isAdmin && !sameText(campus, myCampus);
 
+  // ---------- Demotion data ----------
+  // Classes that can be demoted: not the first class (P.G), and with at least one student the user may change
+  const demoteClassOptions = GRADES.filter(
+    (g, i) => i > 0 && campusStudents.some((s) => s.grade === g && ownsCampus(s.campus))
+  );
+  const demoteSectionOptions = Array.from(
+    new Set(
+      campusStudents
+        .filter((s) => s.grade === demoteClass && ownsCampus(s.campus))
+        .map((s) => s.section.trim())
+        .filter(Boolean)
+    )
+  ).sort();
+  const demoteCandidates = demoteClass
+    ? campusStudents.filter(
+        (s) =>
+          s.grade === demoteClass &&
+          ownsCampus(s.campus) &&
+          (!demoteSection || s.section.trim() === demoteSection)
+      )
+    : [];
+  const demoteTarget = demoteClass ? GRADES[GRADES.indexOf(demoteClass) - 1] : "";
+  const allDemoteSelected = demoteCandidates.length > 0 && demoteCandidates.every((s) => demoteIds.includes(s.id));
+
   // ---------- Stats ----------
   const total = campusStudents.length;
   const countStatus = (name: string) => campusStudents.filter((s) => s.status.toLowerCase() === name).length;
   const activeCount = countStatus("active");
-  const inactiveCount = countStatus("inactive");
   const newCount = countStatus("new admission");
-  const droppedCount = countStatus("dropped");
+  // Inactive = total mein se jo Active nahi hain aur New Admission bhi nahi hain
+  const inactiveCount = total - activeCount - newCount;
   const pct = (n: number) => (total ? Math.round((n / total) * 100) + "% of total" : "No students yet");
   const show = (n: number) => (loading ? "-" : n.toLocaleString());
 
@@ -237,7 +283,6 @@ export default function Students() {
     { title: "Active Students", value: show(activeCount), sub: pct(activeCount), icon: CheckCircle2, bg: "bg-emerald-100", color: "text-emerald-600" },
     { title: "Inactive Students", value: show(inactiveCount), sub: pct(inactiveCount), icon: UserX, bg: "bg-slate-200", color: "text-slate-600" },
     { title: "New Admissions", value: show(newCount), sub: pct(newCount), icon: UserPlus, bg: "bg-violet-100", color: "text-violet-600" },
-    { title: "Dropped Students", value: show(droppedCount), sub: pct(droppedCount), icon: UserMinus, bg: "bg-orange-100", color: "text-orange-500" },
   ];
 
   // ---------- Charts (real data) ----------
@@ -372,6 +417,68 @@ export default function Students() {
     loadData();
   }
 
+  // ---------- Demotion ----------
+  // Moves the given students ONE class back: Grade 5 > Grade 4 > ... > Prep > Nursery > P.G
+  // P.G is the first class, so those students cannot be demoted.
+  // A campus user can only demote the students of their own campus.
+  async function demoteStudents(list: Student[]): Promise<boolean> {
+    const eligible = list.filter((s) => ownsCampus(s.campus) && GRADES.indexOf(s.grade) > 0);
+    if (eligible.length === 0) {
+      alert("No students can be demoted. (P.G students and students of other campuses are skipped.)");
+      return false;
+    }
+    const skipped = list.length - eligible.length;
+    const note = skipped > 0 ? `\n\n${skipped} student(s) will be skipped.` : "";
+    const msg =
+      eligible.length === 1
+        ? `Demote "${eligible[0].name}" from ${eligible[0].grade} to ${GRADES[GRADES.indexOf(eligible[0].grade) - 1]}?${note}`
+        : `Demote ${eligible.length} student(s) to the previous class?${note}`;
+    if (!confirm(msg)) return false;
+
+    const results = await Promise.all(
+      eligible.map((s) =>
+        supabase.from("students").update({ [gradeKey]: GRADES[GRADES.indexOf(s.grade) - 1] }).eq("id", s.raw.id)
+      )
+    );
+    const failed = results.find((r) => r.error);
+    if (failed?.error) alert("Some students could not be demoted: " + failed.error.message);
+    await loadData();
+    return !failed;
+  }
+
+  function openDemote() {
+    setDemoteClass("");
+    setDemoteSection("");
+    setDemoteIds([]);
+    setModal("demote");
+  }
+
+  function toggleDemoteOne(id: string) {
+    setDemoteIds((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
+  }
+
+  function toggleDemoteAll() {
+    const ids = demoteCandidates.map((s) => s.id);
+    setDemoteIds((p) => (allDemoteSelected ? p.filter((x) => !ids.includes(x)) : Array.from(new Set([...p, ...ids]))));
+  }
+
+  async function confirmDemotion() {
+    const list = demoteCandidates.filter((s) => demoteIds.includes(s.id));
+    if (list.length === 0) {
+      alert("Please select at least one student.");
+      return;
+    }
+    setBusy(true);
+    const ok = await demoteStudents(list);
+    setBusy(false);
+    if (ok) setModal(null);
+  }
+
+  async function demoteOne(s: Student) {
+    setMenuId(null);
+    await demoteStudents([s]);
+  }
+
   // Exports EVERY column of the students shown by the current filters
   function exportCSV() {
     if (filtered.length === 0) {
@@ -474,58 +581,43 @@ export default function Students() {
   const editCampuses = isAdmin ? campuses : campuses.filter((c) => sameText(c.name, myCampus));
 
   return (
-    <main className="flex flex-col gap-3 p-4">
+    <main className="flex flex-col gap-3 px-4 pb-4 pt-2">
       <input ref={fileRef} type="file" accept=".csv" className="hidden" onChange={handleBulkUpload} />
 
-      {/* Top bar */}
-      <header className="flex h-12 items-center gap-4">
-        <div className={field + " flex flex-1 items-center gap-2 py-3"}>
-          <Search className="size-4 text-muted" />
-          <input
-            className="w-full bg-transparent outline-none"
-            placeholder="Search students by name, registration no, roll number, class, section..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
-        </div>
-        <Link href="/admissions" className="relative" aria-label="Pending admissions">
-          <Bell className="size-5 text-navy" />
-          {pendingApps > 0 && (
-            <span className="absolute -right-2 -top-2 grid size-4 place-items-center rounded-full bg-red-500 text-[0.55rem] text-white">
-              {pendingApps}
-            </span>
-          )}
-        </Link>
-        <div className="flex items-center gap-2">
-          <div className="grid size-10 place-items-center rounded-full bg-navy text-white">
-            {(profile?.fullName || "A").trim()[0]?.toUpperCase()}
-          </div>
-          <div className="leading-tight">
-            <b className="text-sm">{profile?.fullName || "Admin"}</b>
-            <small className="block text-xs text-muted">{isAdmin ? "Administrator" : "Campus Staff"}</small>
-          </div>
-        </div>
-      </header>
-
-      {/* Title */}
+      {/* Title on the left, date + time + campus + bell + profile on the right */}
       <section className="flex items-start justify-between gap-3">
         <div className="flex items-center gap-3">
           <GraduationCap className="size-10 text-brand" />
           <div>
             <h1 className="text-3xl font-bold text-navy">Students</h1>
-            <p className="text-sm text-muted">Manage and view all enrolled students across branches and campuses.</p>
           </div>
         </div>
         <div className="flex flex-col items-end gap-2">
-          <div className="flex items-center gap-3 text-xs text-muted">
-            <span className="flex items-center gap-1">
-              <Calendar className="size-4" />
-              {now ? now.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" }) : ""}
-            </span>
-            <span className="flex items-center gap-1">
-              <Clock className="size-4" />
-              {now ? now.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" }) : ""}
-            </span>
+          <div className="flex items-center gap-3 text-xs text-slate-700">
+            <Link href="/admissions" className="relative" aria-label="Pending admissions">
+              <Bell className="size-5 text-navy" />
+              {pendingApps > 0 && (
+                <span className="absolute -right-2 -top-2 grid size-4 place-items-center rounded-full bg-red-500 text-[0.55rem] text-white">
+                  {pendingApps}
+                </span>
+              )}
+            </Link>
+            <div className="flex items-center gap-2">
+              <div className="grid size-10 place-items-center rounded-full bg-navy text-white">
+                {(profile?.fullName || "A").trim()[0]?.toUpperCase()}
+              </div>
+              <div className="leading-tight">
+                <b className="text-sm text-navy">{profile?.fullName || "Admin"}</b>
+                <small className="block text-xs text-slate-700">{isAdmin ? "Administrator" : "Campus Staff"}</small>
+              </div>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <button type="button" className={btn} onClick={() => fileRef.current?.click()}><Upload className="size-4" /> Bulk Upload</button>
+            <button type="button" className={btn} onClick={bulkPromotion}><GraduationCap className="size-4" /> Bulk Promotion</button>
+            <button type="button" className={btn} onClick={openDemote}><ArrowDownCircle className="size-4" /> Bulk Demotion</button>
+            <button type="button" className={btn} onClick={exportCSV}><Download className="size-4" /> Export</button>
+            <button type="button" className={btn} onClick={printIdCards}><CreditCard className="size-4" /> ID Cards</button>
             <label className="flex items-center gap-1 rounded-lg bg-violet-600 px-3 py-1.5 text-white">
               <MapPin className="size-4" />
               <select className="bg-transparent text-xs font-medium outline-none" value={campus} onChange={(e) => setCampus(e.target.value)}>
@@ -535,12 +627,6 @@ export default function Students() {
                 ))}
               </select>
             </label>
-          </div>
-          <div className="flex gap-2">
-            <button type="button" className={btn} onClick={() => fileRef.current?.click()}><Upload className="size-4" /> Bulk Upload</button>
-            <button type="button" className={btn} onClick={bulkPromotion}><GraduationCap className="size-4" /> Bulk Promotion</button>
-            <button type="button" className={btn} onClick={exportCSV}><Download className="size-4" /> Export</button>
-            <button type="button" className={btn} onClick={printIdCards}><CreditCard className="size-4" /> ID Cards</button>
           </div>
         </div>
       </section>
@@ -556,16 +642,16 @@ export default function Students() {
       )}
 
       {/* Stats */}
-      <section className="grid grid-cols-5 gap-3">
+      <section className="grid grid-cols-4 gap-3">
         {stats.map((s) => (
           <div key={s.title} className={card + " flex items-center gap-3"}>
             <div className={"grid size-12 shrink-0 place-items-center rounded-full " + s.bg}>
               <s.icon className={"size-5 " + s.color} />
             </div>
             <div>
-              <h4 className="text-xs font-semibold text-navy">{s.title}</h4>
-              <div className="text-2xl font-bold text-navy">{s.value}</div>
-              <div className="text-[0.65rem] text-muted">{s.sub}</div>
+              <h4 className="text-base font-semibold text-navy">{s.title}</h4>
+              <div className="text-4xl font-bold text-navy">{s.value}</div>
+              <div className="text-sm  text-slate-700">{s.sub}</div>
             </div>
           </div>
         ))}
@@ -615,11 +701,11 @@ export default function Students() {
 
         <div className={card}>
           <h3 className="mb-3 text-sm font-semibold text-navy">
-            Gender Distribution <span className="font-normal text-muted">({campus || "All Campuses"})</span>
+            Gender Distribution <span className="font-normal text-slate-700">({campus || "All Campuses"})</span>
           </h3>
           <div className="flex items-center justify-around">
             <div className="grid size-36 place-items-center rounded-full" style={{ background: donut }}>
-              <span className="grid size-24 place-content-center rounded-full bg-white text-center text-[0.6rem] text-muted">
+              <span className="grid size-24 place-content-center rounded-full bg-white text-center text-[0.6rem] ">
                 Total Students
                 <b className="text-xl text-navy">{genderTotal}</b>
               </span>
@@ -627,11 +713,11 @@ export default function Students() {
             <ul className="space-y-3 text-sm">
               <li className="flex items-center gap-3">
                 <i className="inline-block size-3 rounded-full bg-[#1a8cff]"></i> Male
-                <span className="ml-4 text-muted">{malePct.toFixed(1)}% ({male})</span>
+                <span className="ml-4 text-slate-700">{malePct.toFixed(1)}% ({male})</span>
               </li>
               <li className="flex items-center gap-3">
                 <i className="inline-block size-3 rounded-full bg-[#ff3d9a]"></i> Female
-                <span className="ml-4 text-muted">{femalePct.toFixed(1)}% ({female})</span>
+                <span className="ml-4 text-slate-700">{femalePct.toFixed(1)}% ({female})</span>
               </li>
             </ul>
           </div>
@@ -663,7 +749,7 @@ export default function Students() {
             <Users className="size-5 text-brand" /> Student List
           </h3>
           <div className={field + " flex w-56 items-center gap-2"}>
-            <Search className="size-3.5 text-muted" />
+            <Search className="size-3.5 text-slate-700" />
             <input className="w-full bg-transparent outline-none" placeholder="Search by name, registration no..." value={search} onChange={(e) => setSearch(e.target.value)} />
           </div>
           <select className={field} value={fClass} onChange={(e) => setFClass(e.target.value)}>
@@ -701,6 +787,7 @@ export default function Students() {
             {pageRows.map((s, i) => {
               // true when this student belongs to the campus of the logged-in user (always true for the admin)
               const mine = ownsCampus(s.campus);
+              const canDemote = GRADES.indexOf(s.grade) > 0;
               return (
                 <tr key={s.id} className="border-b border-slate-100">
                   <td className="p-2"><input type="checkbox" checked={selected.includes(s.id)} onChange={() => toggleOne(s.id)} /></td>
@@ -746,12 +833,17 @@ export default function Students() {
                     {mine && menuId === s.id && (
                       <>
                         <div className="fixed inset-0 z-10" onClick={() => setMenuId(null)} />
-                        <div className="absolute right-2 top-8 z-20 w-40 rounded-lg border border-slate-200 bg-white py-1 shadow-lg">
+                        <div className="absolute right-2 top-8 z-20 w-48 rounded-lg border border-slate-200 bg-white py-1 shadow-lg">
                           {["Active", "Inactive", "Dropped"].map((st) => (
                             <button key={st} type="button" onClick={() => setStatus(s, st)} className="block w-full px-3 py-1.5 text-left text-xs text-navy hover:bg-blue-50">
                               Mark as {st}
                             </button>
                           ))}
+                          {canDemote && (
+                            <button type="button" onClick={() => demoteOne(s)} className="block w-full px-3 py-1.5 text-left text-xs text-navy hover:bg-blue-50">
+                              Demote to previous class
+                            </button>
+                          )}
                           <button type="button" onClick={() => deleteStudent(s)} className="block w-full px-3 py-1.5 text-left text-xs text-red-500 hover:bg-red-50">
                             Delete student
                           </button>
@@ -865,6 +957,95 @@ export default function Students() {
             <button type="button" onClick={() => setModal(null)} className="rounded-lg border border-slate-300 bg-white px-4 py-1.5 text-xs text-navy">Cancel</button>
             <button type="button" onClick={saveEdit} disabled={busy} className="rounded-lg bg-brand px-4 py-1.5 text-xs text-white disabled:opacity-60">
               {busy ? "Saving..." : "Save Changes"}
+            </button>
+          </div>
+        </Modal>
+      )}
+
+      {/* Bulk Demotion modal */}
+      {modal === "demote" && (
+        <Modal title="Bulk Demotion" onClose={() => setModal(null)}>
+          <p className="mb-3 text-xs text-slate-700">
+            Choose a class and section, then tick the students you want to move back one class.
+            {!isAdmin && <> Only students of <b>{myCampus}</b> are shown.</>}
+          </p>
+
+          <div className="grid grid-cols-2 gap-3 text-xs">
+            <div>
+              <label className="mb-1 block font-medium text-navy">Class</label>
+              <select
+                className={field + " w-full"}
+                value={demoteClass}
+                onChange={(e) => {
+                  setDemoteClass(e.target.value);
+                  setDemoteSection("");
+                  setDemoteIds([]);
+                }}
+              >
+                <option value="">Select class</option>
+                {demoteClassOptions.map((g) => <option key={g} value={g}>{g}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block font-medium text-navy">Section</label>
+              <select
+                className={field + " w-full"}
+                value={demoteSection}
+                disabled={!demoteClass}
+                onChange={(e) => {
+                  setDemoteSection(e.target.value);
+                  setDemoteIds([]);
+                }}
+              >
+                <option value="">All sections</option>
+                {demoteSectionOptions.map((s) => <option key={s} value={s}>{s}</option>)}
+              </select>
+            </div>
+          </div>
+
+          {demoteClass && (
+            <div className="mt-3 rounded-lg bg-blue-50 px-3 py-2 text-xs text-navy">
+              Selected students will move from <b>{demoteClass}</b> to <b>{demoteTarget}</b>. Their section stays the same.
+            </div>
+          )}
+
+          {demoteClass && (
+            <div className="mt-3 rounded-lg border border-slate-200">
+              <label className="flex items-center gap-2 border-b border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-navy">
+                <input type="checkbox" checked={allDemoteSelected} onChange={toggleDemoteAll} />
+                Select all ({demoteCandidates.length})
+                <span className="ml-auto font-normal text-muted">{demoteIds.length} selected</span>
+              </label>
+              <div className="max-h-64 overflow-y-auto">
+                {demoteCandidates.length === 0 && (
+                  <div className="p-4 text-center text-xs text-muted">No students found in this class and section.</div>
+                )}
+                {demoteCandidates.map((s) => (
+                  <label key={s.id} className="flex cursor-pointer items-center gap-2 border-b border-slate-100 px-3 py-2 text-xs last:border-0 hover:bg-blue-50">
+                    <input type="checkbox" checked={demoteIds.includes(s.id)} onChange={() => toggleDemoteOne(s.id)} />
+                    <span className="font-medium text-navy">{s.name}</span>
+                    <span className="text-muted">
+                      {s.father ? "s/o " + s.father : ""}
+                    </span>
+                    <span className="ml-auto text-muted">
+                      {s.code || "-"} · Sec {s.section || "-"}
+                      {!campus && s.campus ? " · " + s.campus : ""}
+                    </span>
+                  </label>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="mt-4 flex justify-end gap-2">
+            <button type="button" onClick={() => setModal(null)} className="rounded-lg border border-slate-300 bg-white px-4 py-1.5 text-xs text-navy">Cancel</button>
+            <button
+              type="button"
+              onClick={confirmDemotion}
+              disabled={busy || demoteIds.length === 0}
+              className="rounded-lg bg-brand px-4 py-1.5 text-xs text-white disabled:opacity-50"
+            >
+              {busy ? "Demoting..." : `Demote ${demoteIds.length || ""} Student${demoteIds.length === 1 ? "" : "s"}`}
             </button>
           </div>
         </Modal>

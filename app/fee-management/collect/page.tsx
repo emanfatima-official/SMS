@@ -9,7 +9,12 @@ import { supabase } from "@/components/supabaseClient";
 import { GRADES, normGrade } from "@/components/gradeData";
 import { ensureFees } from "@/components/feeGenerator";
 import { isSpecial, SPECIAL_DISCOUNT } from "@/components/feeRules";
-import ChallanSheet, { challanNo, ChallanData } from "@/components/ChallanSheet";
+import { useProfile } from "@/components/profileContext";
+import { buildCollectionRecord, needsTransactionId, transactionIdError } from "@/components/feeCollection";
+import { splitPayment, statusAfter } from "@/components/feePayment";
+import FeeVoucher, { VoucherData } from "@/components/FeeVoucher";
+import { reserveChallanNumbers } from "@/components/challanNumbers";
+import { summarizePayment } from "@/components/feeVoucherData";
 
 const campusList = campuses.filter((c) => !/^\s*all\b/i.test(c.name));
 const card = "rounded-xl bg-white p-4 shadow-sm";
@@ -45,6 +50,29 @@ const pendingOf = (r: any) => (isPaid(r) ? 0 : Math.max(0, amountOf(r) - paidOf(
 const dateOf = (r: any) => String(r.due_date || r.created_at || "").slice(0, 10);
 
 const isMonthly = (r: any) => /monthly|tuition/i.test(String(r.fee_type ?? ""));
+
+// NEW: the month of a fee record, like "2026-12"
+const monthKey = (r: any) => String(r.period || r.due_date || "").slice(0, 7);
+// NEW: "Dec 2026" from "2026-12"
+function ymText(ym: string) {
+  const d = new Date(ym + "-01T12:00:00");
+  return isNaN(d.getTime()) ? ym : d.toLocaleDateString("en-GB", { month: "short", year: "numeric" });
+}
+
+// NEW: the monthly fee saved on the student record (column "Monthly Fee" / monthly_fee / MonthlyFee ...)
+const STUDENT_FEE_NAMES = ["monthlyfee", "monthlyfees", "tuitionfee", "feeamount", "fee", "fees"];
+function studentFeeOf(s: any): number {
+  if (!s) return 0;
+  for (const name of STUDENT_FEE_NAMES) {
+    for (const k of Object.keys(s)) {
+      if (k.toLowerCase().replace(/[^a-z0-9]/g, "") === name) {
+        const v = Number(s[k]);
+        if (Number.isFinite(v) && v > 0) return v;
+      }
+    }
+  }
+  return 0;
+}
 
 // Admission is approved only when every Registration Fee and Annual Charges record is fully paid.
 // "Examination Fee" is the old name of Annual Charges, so it is counted too.
@@ -114,30 +142,51 @@ function addRow(c: Sum, r: any) {
 }
 
 export default function CollectFee() {
+  // who is logged in: every user can collect the fee of a student of ANY campus.
+  // New fee records are created automatically only for the user's own campus (the admin: every campus).
+  const { profile, isAdmin, campus: myCampus, can, canEditCampus } = useProfile();
+
   const [students, setStudents] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadErr, setLoadErr] = useState("");
 
   const [term, setTerm] = useState("");
-  const [fCampus, setFCampus] = useState("");
+  // null = nothing picked yet, so the default is used (admin: All Campuses, campus user: own campus)
+  const [fCampus, setFCampus] = useState<string | null>(null);
+  const campusFilter = fCampus ?? (isAdmin ? "" : myCampus);
   const [fClass, setFClass] = useState("");
 
   const [student, setStudent] = useState<any | null>(null);
   const [fees, setFees] = useState<any[]>([]);
   const [feesLoading, setFeesLoading] = useState(false);
   const [method, setMethod] = useState("Cash");
+  const [txnId, setTxnId] = useState("");
   const [busy, setBusy] = useState(false);
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [amountText, setAmountText] = useState("");
   const [error, setError] = useState("");
   const [structFee, setStructFee] = useState<number | null>(null);
-  const [done, setDone] = useState<{ total: number; approved: boolean } | null>(null);
-  const [challan, setChallan] = useState<ChallanData | null>(null);
+  // NEW: the monthly fee saved on the picked student, and the advance months chosen in this screen
+  const [studentFee, setStudentFee] = useState(0);
+  const [extraMonths, setExtraMonths] = useState<string[]>([]);
+  const [addYm, setAddYm] = useState("");
+  const [done, setDone] = useState<{ total: number; approved: boolean; remaining: number } | null>(null);
+  const [challan, setChallan] = useState<VoucherData | null>(null);
   // true for a New Admission student: all 3 fees are shown. It is set when the student is picked,
   // so the list does not change by itself after the admission gets approved.
   const [showAllFees, setShowAllFees] = useState(false);
 
   const [summary, setSummary] = useState<Record<string, Sum>>({});
 
-  // load ALL students (the database returns at most 1000 rows per request, so read in pages)
+  // fee records are created automatically only for the user's own campus (the admin: every campus)
+  const ownsStudent = (s: any) => isAdmin || sameText(s?.campus, myCampus);
+  // the picked student belongs to another campus
+  const otherCampus = !!student && !ownsStudent(student);
+  // the owner decides in Settings > Roles & Permissions: may this user collect fees, and in which campuses
+  const canCollect = !!student && canEditCampus("fees.collect", student.campus);
+  const viewOnly = !can("fees.collect", "edit");
+
+  // load ALL students of ALL campuses (the database returns at most 1000 rows per request, so read in pages)
   useEffect(() => {
     async function load() {
       const all: any[] = [];
@@ -187,7 +236,7 @@ export default function CollectFee() {
     return isNewAdmissionStudent(s) ? overall(c.aPaid, c.aPending, c.aN) : overall(c.paid, c.pending, c.n);
   };
 
-  // after a fee is collected the challan opens in the print window by itself
+  // after a fee is collected the voucher opens in the print window by itself
   useEffect(() => {
     if (!challan) return;
     const t = setTimeout(() => window.print(), 400);
@@ -198,7 +247,7 @@ export default function CollectFee() {
   const filtered = students.filter(
     (s) =>
       (!q || [nameOf(s), fatherOf(s), rollOf(s), String(s.registration_number ?? "")].some((v) => v.toLowerCase().includes(q))) &&
-      (!fCampus || sameText(s.campus, fCampus)) &&
+      (!campusFilter || sameText(s.campus, campusFilter)) &&
       (!fClass || s.grade === fClass)
   );
 
@@ -224,19 +273,59 @@ export default function CollectFee() {
     setStructFee(data ? Number(data.monthly_fee) || 0 : null);
   }
 
+  // NEW: the monthly fee that was saved on the student record
+  async function loadStudentFee(s: any) {
+    const { data } = await supabase.from("students").select("*").eq("id", s.id).maybeSingle();
+    setStudentFee(studentFeeOf(data));
+  }
+
   async function pick(s: any) {
     setStudent(s);
     setError("");
     setDone(null);
     setChallan(null);
     setStructFee(null);
+    setStudentFee(0);
+    setExtraMonths([]);
+    setAddYm("");
+    setTxnId("");
     setShowAllFees(isNewAdmissionStudent(s));
-    await ensureFees(s);
-    await Promise.all([loadFees(s), loadStructure(s)]);
+    // new fee records are created only for the user's own campus (another campus can only be collected)
+    if (ownsStudent(s)) await ensureFees(s);
+    await Promise.all([loadFees(s), loadStructure(s), loadStudentFee(s)]);
+  }
+
+  // NEW: the fee of one month: the student's own monthly fee, or the Fee Structure if the student has none
+  const monthFee = studentFee > 0 ? studentFee : structFee || 0;
+
+  // NEW: advance months (not saved yet): they get a real record only when the fee is collected
+  const existingMonths = new Set(fees.filter(isMonthly).map(monthKey));
+  const virtualRows = extraMonths
+    .filter((ym) => !existingMonths.has(ym))
+    .map((ym) => ({
+      id: "new-" + ym,
+      virtual: true,
+      fee_type: "Monthly Fee",
+      period: ym,
+      due_date: ym + "-10",
+      amount: monthFee,
+      paid_amount: 0,
+      status: "Pending",
+    }));
+
+  function addMonth() {
+    setError("");
+    if (!/^\d{4}-\d{2}$/.test(addYm)) return setError("Please choose a month first.");
+    if (monthFee <= 0) return setError("The monthly fee of this student is not set, so a month cannot be added.");
+    const exists = fees.find((r) => isMonthly(r) && monthKey(r) === addYm);
+    if (exists) return setError(`The fee of ${ymText(addYm)} already exists (${statusLabel(exists)}).`);
+    if (extraMonths.includes(addYm)) return setError(`${ymText(addYm)} is already added.`);
+    setExtraMonths((p) => [...p, addYm].sort());
+    setAddYm("");
   }
 
   // New Admission student: all 3 fees. Any other student: only the Monthly Fee.
-  const shown = fees
+  const shown = [...fees, ...virtualRows]
     .filter((r) => (showAllFees ? isAdmissionFee(r) : isMonthly(r)))
     .sort((x, y) => typeRank(x) - typeRank(y) || (dateOf(x) < dateOf(y) ? -1 : 1));
   const unpaid = shown.filter((r) => pendingOf(r) > 0);
@@ -246,108 +335,163 @@ export default function CollectFee() {
   const corePaid = totalPaid;
   const corePending = totalPending;
   const coreFees = shown;
-
-  // The admission is approved only when ALL Registration Fee and Annual Charges records are fully paid.
-  // Then the "New Admission" student becomes Active and the application becomes Approved.
-  async function approveAdmission(s: any, rows: any[]): Promise<boolean> {
-    if (String(s.status || "").toLowerCase() !== "new admission") return false;
-
-    const required = rows.filter(isApprovalFee);
-    if (required.length === 0 || !required.every(isPaid)) return false;
-
-    const { error: studentErr } = await supabase.from("students").update({ status: "Active" }).eq("id", s.id);
-    if (studentErr) {
-      setError("Payment saved, but the student could not be activated: " + studentErr.message);
-      return false;
-    }
-    if (s.registration_number) {
-      const { error: appErr } = await supabase
-        .from("applications")
-        .update({ status: "Approved" })
-        .eq("registration_number", s.registration_number)
-        .eq("status", "Pending");
-      if (appErr) setError("Payment saved and student activated, but the application could not be approved: " + appErr.message);
-    }
-    const updated = { ...s, status: "Active" };
-    setStudent(updated);
-    setStudents((prev) => prev.map((x) => (x.id === s.id ? updated : x)));
-    return true;
-  }
+  // what the popup shows for the amount typed (full or part payment)
+  const preview = splitPayment(unpaid.map(pendingOf), amountText.trim() === "" ? NaN : Number(amountText));
 
   async function collect() {
     setError("");
     if (!student) return;
+    if (!canCollect) return setError("You do not have permission to collect the fee of this student.");
+    const txnErr = transactionIdError(method, txnId);
+    if (txnErr) return setError(txnErr);
     if (unpaid.length === 0) return setError(showAllFees ? "This student has no pending fees." : "This student has no pending monthly fee.");
+    const split = splitPayment(unpaid.map(pendingOf), amountText.trim() === "" ? NaN : Number(amountText));
+    if (!split.ok) return setError(split.error);
     setBusy(true);
+    setDone(null);
+    setChallan(null);
     const no = "FT-" + Date.now().toString().slice(-7);
     const today = toISO(new Date());
-    const rowsToPay = unpaid.map((r) => ({ row: r, amount: pendingOf(r) }));
+    // only the fees that get money in this payment, with the part each one gets
+    let rowsToPay: { row: any; amount: number }[] = unpaid.map((r, i) => ({ row: r, amount: split.pays[i] })).filter((x) => x.amount > 0);
+
+    // NEW: the advance months that really get money now are saved as real fee records first
+    const createdByMonth = new Map<string, any>();
+    const newOnes = rowsToPay.filter((x) => x.row.virtual);
+    if (newOnes.length > 0) {
+      const { data: created, error: insErr } = await supabase
+        .from("student_fees")
+        .insert(
+          newOnes.map((x) => ({
+            student_id: student.id,
+            student_name: nameOf(student),
+            grade: student.grade ?? null,
+            roll_no: rollOf(student) || null,
+            campus: student.campus ?? null,
+            fee_type: "Monthly Fee",
+            period: x.row.period,
+            amount: amountOf(x.row),
+            paid_amount: 0,
+            status: "Pending",
+            due_date: x.row.due_date,
+          }))
+        )
+        .select(FEE_COLS);
+      if (insErr || !created) {
+        setBusy(false);
+        return setError("Could not create the fee of the new month: " + (insErr?.message || "unknown error"));
+      }
+      created.forEach((c: any) => createdByMonth.set(monthKey(c), c));
+      rowsToPay = rowsToPay.map((x) => (x.row.virtual ? { row: createdByMonth.get(monthKey(x.row)) ?? x.row, amount: x.amount } : x));
+      setExtraMonths((prev) => prev.filter((ym) => !createdByMonth.has(ym)));
+    }
+    const realOf = (r: any) => (r.virtual ? createdByMonth.get(monthKey(r)) ?? r : r);
     const total = rowsToPay.reduce((t, x) => t + x.amount, 0);
 
-    const results = await Promise.all(
-      rowsToPay.map((x) =>
-        supabase
-          .from("student_fees")
-          .update({ paid_amount: amountOf(x.row), status: "Paid", method, paid_date: today, receipt_no: no })
-          .eq("id", x.row.id)
-          .select("id")
-      )
-    );
-    const failed = results.find((x) => x.error);
-    if (failed?.error) {
+    // The database function saves the payment and writes the income into the ledger of the student's campus.
+    // It works for a student of any campus.
+    const { data: res, error: rpcErr } = await supabase.rpc("collect_student_fees_split", {
+      p_fee_ids: rowsToPay.map((x) => String(x.row.id)),
+      p_pays: rowsToPay.map((x) => x.amount),
+      p_statuses: rowsToPay.map((x) => String(statusAfter(amountOf(x.row), paidOf(x.row) + x.amount))),
+      p_method: method,
+      p_receipt_no: no,
+      p_paid_date: today,
+      p_description: `${showAllFees ? "Admission Fees" : "Monthly Fee"} Received - ${nameOf(student)} (${student.grade || "-"})${split.partial ? " - part payment" : ""}`,
+    });
+    if (rpcErr) {
       setBusy(false);
-      return setError("Could not save: " + failed.error.message);
+      await loadFees(student);
+      return setError("Could not save: " + rpcErr.message);
     }
-    const saved = results.filter((x) => (x.data || []).length > 0).length;
+    const saved = Number((res as any)?.saved ?? 0);
     if (saved < rowsToPay.length) {
       setBusy(false);
-      setError(`Only ${saved} of ${rowsToPay.length} fees were saved. The database did not allow the rest (check the update policy on student_fees).`);
+      setError(`Only ${saved} of ${rowsToPay.length} fees were saved. Please open the student again and check the fees.`);
       await loadFees(student);
       return;
     }
 
-    // read the fees again, then check if the admission can be approved
-    const freshRows = await loadFees(student);
+    // read the fees again
+    await loadFees(student);
 
-    // write the payment into the Ledger as Income
-    const { error: ledgerErr } = await supabase.from("ledger_entries").insert({
-      entry_date: today,
-      campus: student.campus,
-      description: `${showAllFees ? "Admission Fees" : "Monthly Fee"} Received - ${nameOf(student)} (${student.grade || "-"})`,
-      type: "Income",
-      category: "Fee Income",
-      amount: total,
-      created_by: "Fee Collection",
-      source_ref: no,
-    });
-    if (ledgerErr) setError("Fee was collected, but it could not be recorded in the ledger: " + ledgerErr.message);
+    // record who took the fee and at which campus (shown, read-only, in Fee Management)
+    if (profile) {
+      const { error: collectErr } = await supabase.from("fee_collections").insert(
+        buildCollectionRecord({
+          receiptNo: no,
+          student,
+          profile,
+          heads: rowsToPay.map((x) => ({ name: feeLabel(x.row), amount: x.amount })),
+          total,
+          method,
+          paidDate: today,
+          transactionId: txnId,
+        })
+      );
+      if (collectErr) setError("Fee was collected, but the collection record could not be saved: " + collectErr.message);
+    }
 
-    const approved = await approveAdmission(student, freshRows);
+    // The admission is approved only when ALL Registration Fee and Annual Charges records are fully paid.
+    // Then the "New Admission" student becomes Active and the application becomes Approved.
+    let approved = false;
+    if (isNewAdmissionStudent(student)) {
+      const { data: ok, error: apErr } = await supabase.rpc("approve_admission_if_paid", { p_student_id: String(student.id) });
+      if (apErr) setError("Payment saved, but the admission could not be approved: " + apErr.message);
+      else if (ok === true) {
+        approved = true;
+        const updated = { ...student, status: "Active" };
+        setStudent(updated);
+        setStudents((prev) => prev.map((x) => (x.id === student.id ? updated : x)));
+      }
+    }
 
-    // the challan of the fee that was just collected (2 copies are printed)
+    // the voucher of the fee that was just collected (2 copies are printed)
     const { data: full } = await supabase.from("students").select("*").eq("id", student.id).maybeSingle();
     const st = full || student;
     const category = String(st.special_category ?? "");
-    const campus = String(st.campus ?? "");
+    // the numbers of the voucher: the month paid, what was received, and what is still pending
+    const sum = summarizePayment(
+      unpaid.map((r, i) => ({ row: realOf(r), monthly: isMonthly(r), pending: pendingOf(r), pay: split.pays[i] })),
+      today.slice(0, 7)
+    );
+    // the voucher number comes from the database counter, so it is in sequence and never repeats
+    let voucherNo = "-";
+    try {
+      voucherNo = (await reserveChallanNumbers(1))[0];
+    } catch (e) {
+      setError("Fee was collected, but the voucher number could not be created: " + (e instanceof Error ? e.message : String(e)));
+    }
     setChallan({
-      no: challanNo(String(student.id)),
-      studentName: nameOf(st),
-      registrationNo: String(st.registration_number ?? ""),
+      no: voucherNo,
+      registrationno: String(st.registration_number ?? student.registration_number ?? ""),
+      campus: String(st.campus ?? ""),
       rollNo: rollOf(st),
-      className: normGrade(st.grade),
+      studentName: nameOf(st),
       fatherName: fatherOf(st),
-      campusLabel: campus ? (/campus/i.test(campus) ? campus : campus + " Campus") : "",
+      className: normGrade(st.grade),
+      section: String(st.section ?? ""),
       dueDate: String(rowsToPay[0].row.due_date || today).slice(0, 10),
-      heads: rowsToPay.map((x) => ({ name: feeLabel(x.row), amount: x.amount })),
+      feeMonth: sum.feeMonth,
+      feeMonthName: sum.feeMonthName,
+      tuitionFee: sum.tuitionFee,
+      pendingMonthNames: sum.pendingMonthNames,
+      feeLabel: "Fee Received",
+      dueAmount: sum.dueAmount,
+      arrears: 0,
       total,
+      totalLabel: split.remaining > 0 ? "Amount Received:" : "Total Amount:",
+      otherHeads: rowsToPay.filter((x) => !isMonthly(x.row)).map((x) => ({ name: feeLabel(x.row), amount: x.amount })),
       special: isSpecial(category) ? { category, concession: Number(st.concession) || SPECIAL_DISCOUNT } : null,
     });
-    setDone({ total, approved });
+    setDone({ total, approved, remaining: split.remaining });
+    setConfirmOpen(false);
+    setTxnId("");
     setBusy(false);
   }
 
   return (
-    <main className="flex flex-col gap-3 p-5">
+    <div className="flex flex-col gap-3 p-5">
       <section className="flex items-start justify-between gap-3">
         <div>
           <h1 className="text-3xl font-bold text-navy">Collect Fee</h1>
@@ -377,7 +521,8 @@ export default function CollectFee() {
           <div className="mb-3 grid grid-cols-2 gap-2">
             <div className={box}>
               <Building2 className="size-4 shrink-0 text-brand" />
-              <select className="w-full bg-transparent text-xs outline-none" value={fCampus} onChange={(e) => setFCampus(e.target.value)}>
+              {/* every user gets the dropdown; a campus user starts on their own campus */}
+              <select className="w-full bg-transparent text-xs outline-none" value={campusFilter} onChange={(e) => setFCampus(e.target.value)}>
                 <option value="">All Campuses</option>
                 {campusList.map((c) => <option key={c.name} value={c.name}>{c.name}</option>)}
               </select>
@@ -444,6 +589,28 @@ export default function CollectFee() {
                 </div>
               </div>
 
+              {/* a student of another campus: the fee can be collected, the income goes to that campus */}
+              {otherCampus && canCollect && (
+                <div className="flex items-center gap-2 rounded-xl border border-sky-200 bg-sky-50 p-3 text-xs text-sky-800">
+                  <Building2 className="size-4 shrink-0" />
+                  <span>
+                    This student belongs to <b>{student.campus || "another campus"}</b>. You can collect the fee, and the income is recorded in the ledger of that campus.
+                  </span>
+                </div>
+              )}
+              {!canCollect && (
+                <div className="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">
+                  <Building2 className="size-4 shrink-0" />
+                  <span>
+                    {viewOnly ? (
+                      "You can only view the fees. You do not have permission to collect them."
+                    ) : (
+                      <>This student belongs to <b>{student.campus || "another campus"}</b>. You can collect the fees of your own campus only.</>
+                    )}
+                  </span>
+                </div>
+              )}
+
               <div className={card}>
                 <h3 className="mb-3 flex items-center gap-2 text-base font-semibold text-navy">
                   {showAllFees ? "Admission Fees" : "Monthly Fee"}
@@ -460,14 +627,16 @@ export default function CollectFee() {
                         <b className="text-sm text-navy">{normGrade(student.grade) || "-"}</b>
                       </div>
                       <div>
-                        <span className="block text-muted">Monthly Fee (Fee Structure)</span>
-                        <b className="text-sm text-navy">{structFee === null ? "Not set" : money(structFee)}</b>
+                        <span className="block text-muted">Monthly Fee{studentFee > 0 ? "" : " (Fee Structure)"}</span>
+                        <b className="text-sm text-navy">{monthFee > 0 ? money(monthFee) : "Not set"}</b>
                       </div>
                     </div>
 
                     {shown.length === 0 ? (
                       <div className="p-6 text-center text-xs text-muted">
-                        {showAllFees
+                        {otherCampus
+                          ? "No fee record for this student yet. The fee records of another campus are created by that campus."
+                          : showAllFees
                           ? "No fee records found for this new admission student."
                           : structFee === null || structFee === 0
                           ? `Monthly Fee of ${normGrade(student.grade) || "this class"} is not set. Set it in Fee Management > Fee Structure.`
@@ -484,7 +653,20 @@ export default function CollectFee() {
                           <tbody>
                             {shown.map((r) => (
                               <tr key={r.id} className="border-b border-slate-100">
-                                <td className="px-2 py-2">{feeLabel(r)}</td>
+                                <td className="px-2 py-2">
+                                  {feeLabel(r)}
+                                  {r.virtual && <span className="ml-1 rounded-full bg-violet-100 px-1.5 py-0.5 text-[0.6rem] text-violet-700">Advance</span>}
+                                  {r.virtual && (
+                                    <button
+                                      type="button"
+                                      title="Remove this month"
+                                      onClick={() => setExtraMonths((p) => p.filter((x) => x !== monthKey(r)))}
+                                      className="ml-2 text-red-500 hover:text-red-700"
+                                    >
+                                      ✕
+                                    </button>
+                                  )}
+                                </td>
                                 <td className="px-2 py-2">{fmtDate(r.due_date)}</td>
                                 <td className="px-2 py-2">{money(amountOf(r))}</td>
                                 <td className="px-2 py-2">{money(paidOf(r))}</td>
@@ -496,21 +678,44 @@ export default function CollectFee() {
                         </table>
                       </div>
                     )}
+
+                    {/* NEW: receive the fee of another month (for example December or January) in advance */}
+                    {canCollect && (
+                      <div className="mt-3 flex flex-wrap items-end gap-3 rounded-lg border border-dashed border-slate-300 p-3">
+                        <label className="flex flex-col gap-1 text-xs text-navy">
+                          Add another month
+                          <input type="month" className={input + " py-2"} value={addYm} onChange={(e) => setAddYm(e.target.value)} />
+                        </label>
+                        <button type="button" onClick={addMonth} className="rounded-lg border border-brand px-4 py-2 text-xs font-medium text-brand hover:bg-blue-50">
+                          Add Month
+                        </button>
+                        <span className="max-w-sm text-[0.7rem] text-muted">
+                          To receive the fee of a coming month (like December or January), choose it and press Add Month. It is saved only when you collect the fee.
+                        </span>
+                      </div>
+                    )}
                   </>
                 )}
               </div>
 
-              {!feesLoading && unpaid.length > 0 && (
+              {!feesLoading && unpaid.length > 0 && canCollect && (
                 <div className={card + " flex flex-wrap items-end justify-between gap-4"}>
                   <div className="flex flex-wrap items-end gap-4">
-                    <label className="flex flex-col gap-1 text-xs text-navy">Payment Method
-                      <select className={input + " min-w-40 py-2"} value={method} onChange={(e) => setMethod(e.target.value)}>
-                        {METHODS.map((m) => <option key={m}>{m}</option>)}
-                      </select>
-                    </label>
-                    <div className="text-xs"><span className="block text-muted">Amount to collect</span><b className="text-xl text-navy">{money(payTotal)}</b></div>
+                    <div className="flex flex-col gap-2">
+                      <label className="flex flex-col gap-1 text-xs text-navy">Payment Method
+                        <select className={input + " min-w-40 py-2"} value={method} onChange={(e) => setMethod(e.target.value)}>
+                          {METHODS.map((m) => <option key={m}>{m}</option>)}
+                        </select>
+                      </label>
+                      {needsTransactionId(method) && (
+                        <label className="flex flex-col gap-1 text-xs text-navy">Transaction ID
+                          <input className={input + " min-w-40 py-2"} value={txnId} onChange={(e) => setTxnId(e.target.value)} placeholder={method + " transaction ID"} />
+                        </label>
+                      )}
+                    </div>
+                    <div className="text-xs"><span className="block text-muted">Total pending</span><b className="text-xl text-navy">{money(payTotal)}</b></div>
                   </div>
-                  <button type="button" disabled={busy} onClick={collect} className="rounded-lg bg-brand px-8 py-3 text-sm font-medium text-white hover:opacity-90 disabled:opacity-50">
+                  <button type="button" disabled={busy} onClick={() => { const txnErr = transactionIdError(method, txnId); if (txnErr) return setError(txnErr); setError(""); setAmountText(String(payTotal)); setConfirmOpen(true); }} className="rounded-lg bg-brand px-8 py-3 text-sm font-medium text-white hover:opacity-90 disabled:opacity-50">
                     {busy ? "Saving..." : "Collect Fee"}
                   </button>
                 </div>
@@ -520,22 +725,50 @@ export default function CollectFee() {
                 <>
                   <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800">
                     <span className="flex flex-wrap items-center gap-2">
-                      <CheckCircle2 className="size-5" /> Fee of <b>{money(done.total)}</b> collected. The challan (2 copies) is ready to print.
+                      <CheckCircle2 className="size-5" /> Fee of <b>{money(done.total)}</b> collected.{done.remaining > 0 && <> <b>{money(done.remaining)}</b> is still pending (part payment).</>} The voucher (2 copies) is ready to print.
                       {done.approved && <span>Admission approved and student is now Active.</span>}
                     </span>
                     <button type="button" onClick={() => window.print()} className="flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-medium text-white hover:opacity-90">
-                      <Printer className="size-4" /> Print Challan
+                      <Printer className="size-4" /> Print Voucher
                     </button>
                   </div>
-                  <ChallanSheet data={challan} copies={2} />
+                  <FeeVoucher data={challan} copies={1} labels={["Student Copy"]} />
                 </>
               )}
 
               {error && <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700">{error}</div>}
+
+              {confirmOpen && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+                  <div className="w-full max-w-md rounded-xl bg-white p-5 shadow-lg">
+                    <h3 className="text-base font-semibold text-navy">Receive Payment</h3>
+                    <p className="mt-1 text-xs text-muted">{nameOf(student)} - {method}{needsTransactionId(method) ? " - Transaction ID " + txnId.trim() : ""}</p>
+                    <div className="mt-4 flex items-center justify-between text-sm">
+                      <span className="text-muted">Total pending</span>
+                      <b className="text-navy">{money(payTotal)}</b>
+                    </div>
+                    <label className="mt-3 flex flex-col gap-1 text-xs text-navy">Amount received (Rs.)
+                      <input type="number" min={1} step={1} autoFocus className={input + " py-2 text-base"} value={amountText} onChange={(e) => setAmountText(e.target.value)} />
+                    </label>
+                    {preview.ok ? (
+                      <div className={"mt-3 rounded-lg p-3 text-sm " + (preview.partial ? "bg-sky-50 text-sky-800" : "bg-emerald-50 text-emerald-800")}>
+                        {preview.partial ? <>Part payment. <b>{money(preview.remaining)}</b> will stay pending.</> : "Full payment. Nothing will stay pending."}
+                      </div>
+                    ) : (
+                      <div className="mt-3 rounded-lg bg-red-50 p-3 text-xs text-red-700">{preview.error}</div>
+                    )}
+                    {error && <div className="mt-3 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700">{error}</div>}
+                    <div className="mt-4 flex justify-end gap-2">
+                      <button type="button" disabled={busy} onClick={() => setConfirmOpen(false)} className="rounded-lg border border-slate-300 px-4 py-2 text-sm text-navy hover:bg-slate-50 disabled:opacity-50">Cancel</button>
+                      <button type="button" disabled={busy || !preview.ok} onClick={collect} className="rounded-lg bg-brand px-6 py-2 text-sm font-medium text-white hover:opacity-90 disabled:opacity-50">{busy ? "Saving..." : "Confirm"}</button>
+                    </div>
+                  </div>
+                </div>
+              )}
             </>
           )}
         </div>
       </section>
-    </main>
+    </div>
   );
 }

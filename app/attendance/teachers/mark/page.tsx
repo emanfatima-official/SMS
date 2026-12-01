@@ -24,7 +24,9 @@ const genderOf = (t: any) => {
   const v = norm(t.gender);
   return ["male", "m"].includes(v) ? "Male" : ["female", "f"].includes(v) ? "Female" : "";
 };
-const keyOf = (name: unknown, emp: unknown) => norm(name) + "|" + norm(emp);
+  const keyOf = (type: unknown, name: unknown, emp: unknown, campus: unknown) => norm(type) + "|" + norm(name) + "|" + norm(emp) + "|" + norm(campus);
+  const typeOfPerson = (t: any) => (t._type === "staff" ? "staff" : "teacher");
+  const pkey = (t: any) => typeOfPerson(t) + ":" + t.id;
 const LOCK_MS = 60 * 60 * 1000; // save hone ke 1 ghante baad lock
 const isExpired = (ex: any, nowMs: number) => !ex.saved_at || nowMs - new Date(ex.saved_at).getTime() > LOCK_MS;
 
@@ -34,13 +36,21 @@ export default function TeacherAttendanceMark() {
   const [marks, setMarks] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
     // who is logged in: the admin marks every campus, a campus user marks only their own campus
-  const { profile, isAdmin, campus: myCampus } = useProfile();
-  const campus = isAdmin ? "" : myCampus;
+  const { profile, isAdmin, campus: myCampus, ownsCampus } = useProfile();
+  const [campusSel, setCampusSel] = useState<string | null>(null);
+  const campus = campusSel ?? myCampus; // shuru mein apna campus, baad mein koi bhi dekh sakte hain
   const [gender, setGender] = useState("");
+    const [typeSel, setTypeSel] = useState("");
   const [date, setDate] = useState("");
+    const todayIso = isoDate(new Date());
+  const isSundayDate = !!date && new Date(date + "T00:00:00").getDay() === 0;
+  const futureDate = !!date && date > todayIso;
+  const pastBlocked = !isAdmin && !!date && date < todayIso; // guzre din sirf admin
+  const noMarking = isSundayDate || futureDate || pastBlocked;
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
-  const [perPage, setPerPage] = useState(10);
+  const [perPageInput, setPerPageInput] = useState("10");
+  const perPage = Math.max(1, Math.min(1000, parseInt(perPageInput, 10) || 10));
   const [saving, setSaving] = useState(false);
   const [now, setNow] = useState<Date | null>(null);
 
@@ -51,13 +61,15 @@ export default function TeacherAttendanceMark() {
   useEffect(() => {
     // wait until we know who is logged in
     if (!isAdmin && !myCampus) return;
-    let tq = supabase.from("teachers").select("*");
-    if (!isAdmin) tq = tq.ilike("campus", myCampus);
-    tq.then(({ data, error }) => {
-      if (error) console.log(error);
-      setTeachers(((data || []) as any[]).filter((t) => isAdmin || norm(t.campus) === norm(myCampus)));
-      setLoading(false);
-    });
+    Promise.all([supabase.from("teachers").select("*"), supabase.from("staff").select("*")]).then(([t, s]) => {
+    if (t.error) console.log(t.error);
+    if (s.error) console.log(s.error);
+    setTeachers([
+      ...((t.data || []) as any[]).map((x) => ({ ...x, _type: "teacher" })),
+      ...((s.data || []) as any[]).map((x) => ({ ...x, _type: "staff" })),
+    ]);
+    setLoading(false);
+  });
   }, [isAdmin, myCampus]);
 
   useEffect(() => {
@@ -67,12 +79,10 @@ export default function TeacherAttendanceMark() {
 }, []);
 
   async function loadExisting(d: string) {
-        let aq = supabase.from("attendance").select("*").eq("person_type", "teacher").eq("date", d);
-    if (!isAdmin) aq = aq.ilike("campus", myCampus);
-    const { data, error } = await aq;
+    const { data, error } = await supabase.from("attendance").select("*").in("person_type", ["teacher", "staff"]).eq("date", d);
     if (error) console.log(error);
     const map = new Map<string, any>();
-    (data || []).forEach((r: any) => map.set(keyOf(r.person_name, r.roll_no), r));
+    (data || []).forEach((r: any) => map.set(keyOf(r.person_type, r.person_name, r.roll_no, r.campus), r));
     setExisting(map);
   }
 
@@ -85,14 +95,17 @@ export default function TeacherAttendanceMark() {
   }, [date, isAdmin, myCampus]);
 
   // ---------- Filters ----------
-  const scoped = teachers.filter((t) => (!campus || norm(t.campus) === norm(campus)) && (!gender || genderOf(t) === gender));
-  const statusOf = (t: any) => marks[String(t.id)] ?? existing.get(keyOf(nameOf(t), empOf(t)))?.status ?? "Present";
+  const scoped = teachers.filter((t) => (!campus || norm(t.campus) === norm(campus))&& (!gender || genderOf(t) === gender) && (!typeSel || t._type === typeSel));
+  const statusOf = (t: any) => marks[pkey(t)] ?? savedRow(t)?.status ?? "Present";
 const nowMs = now ? now.getTime() : Date.now();
-const savedRow = (t: any) => existing.get(keyOf(nameOf(t), empOf(t)));
+const savedRow = (t: any) => existing.get(keyOf(typeOfPerson(t), nameOf(t), empOf(t), t.campus));
 const isLocked = (t: any) => {
+    if (noMarking) return true;
+  if (!ownsCampus(String(t.campus ?? ""))) return true; // doosre campus ka teacher: sirf view
   const ex = savedRow(t);
   return !!ex && isExpired(ex, nowMs);
 };
+const viewOnly = !!campus && !ownsCampus(campus);
 const allLocked = scoped.length > 0 && scoped.every(isLocked);
 const someLocked = scoped.some(isLocked);
 const hasEditableSaved = scoped.some((t) => savedRow(t) && !isLocked(t));
@@ -125,19 +138,25 @@ const minsLeft = (() => {
   // ---------- Actions ----------
  const setMark = (t: any, st: string) => {
   if (isLocked(t)) return;
-  setMarks((p) => ({ ...p, [String(t.id)]: st }));
+  setMarks((p) => ({ ...p, [pkey(t)]: st }));
 };
 const markAllPresent = () =>
-  setMarks((p) => ({ ...p, ...Object.fromEntries(scoped.filter((t) => !isLocked(t)).map((t) => [String(t.id), "Present"])) }));
+  setMarks((p) => ({ ...p, ...Object.fromEntries(scoped.filter((t) => !isLocked(t)).map((t) => [pkey(t), "Present"])) }));
 
 async function save() {
+    if (noMarking) {
+    return alert(isSundayDate ? "Sunday is a holiday." : futureDate ? "Attendance cannot be marked for a future date." : "Only the admin can mark attendance for past dates.");
+  }
   // Taza waqt se dobara check, chahe page der se khula ho
   const nowMsFresh = Date.now();
   const editable = scoped.filter((t) => {
+    if (!ownsCampus(String(t.campus ?? ""))) return false;
     const ex = savedRow(t);
     return !ex || !isExpired(ex, nowMsFresh);
   });
-  if (editable.length === 0) return alert("The 1-hour edit window has passed. This attendance is locked.");
+  if (editable.length === 0) {
+    return alert(viewOnly ? "You can only mark attendance of your own campus." : "The 1-hour edit window has passed. This attendance is locked.");
+  }
   setSaving(true);
   const toInsert: any[] = [];
   const updates: PromiseLike<any>[] = [];
@@ -147,7 +166,7 @@ async function save() {
     if (ex) {
       if (ex.status !== status) updates.push(supabase.from("attendance").update({ status }).eq("id", ex.id));
     } else {
-      toInsert.push({ person_type: "teacher", person_name: nameOf(t), roll_no: empOf(t), campus: t.campus ?? campus, date, status });
+      toInsert.push({ person_type: typeOfPerson(t), person_name: nameOf(t), roll_no: empOf(t), campus: t.campus ?? campus, date, status });
     }
   });
   const results = await Promise.all(updates);
@@ -162,7 +181,7 @@ async function save() {
 }
 
   const stats = [
-    { title: "Total Teachers", value: total, note: "", icon: Users, box: "bg-sky-50 border-sky-100", circle: "bg-sky-100 text-blue-600", text: "text-navy" },
+    { title: typeSel === "teacher" ? "Total Teachers" : typeSel === "staff" ? "Total Staff" : "Teachers & Staff", value: total, note: "", icon: Users, box: "bg-sky-50 border-sky-100", circle: "bg-sky-100 text-blue-600", text: "text-navy" },
     { title: "Present", value: present, note: pct(present), icon: CheckCircle2, box: "bg-emerald-50 border-emerald-100", circle: "bg-emerald-500 text-white", text: "text-emerald-700" },
     { title: "Absent", value: absent, note: pct(absent), icon: XCircle, box: "bg-red-50 border-red-100", circle: "bg-red-500 text-white", text: "text-red-600" },
     { title: "Late", value: late, note: pct(late), icon: Clock, box: "bg-amber-50 border-amber-100", circle: "bg-amber-500 text-white", text: "text-amber-700" },
@@ -206,13 +225,23 @@ async function save() {
           <div className="flex items-center gap-4 text-[0.7rem] text-brand">
             <span className="flex items-center gap-1.5"><Calendar className="size-4" />{now ? now.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" }) : ""}</span>
             <span className="flex items-center gap-1.5"><Clock className="size-4" />{now ? now.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" }) : ""}</span>
-<button type="button" onClick={save} disabled={saving || allLocked} className="flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60">
-  {allLocked ? <Lock className="size-4" /> : <Save className="size-4" />} {saving ? "Saving..." : allLocked ? "Attendance locked" : "Save attendance"}
-</button>
+
+            <label className="relative flex items-center gap-2 rounded-lg bg-violet-600 px-4 py-2 text-white shadow-sm">
+              <Building2 className="size-4" />
+              <select className="min-w-36 cursor-pointer appearance-none bg-transparent pr-6 text-xs font-semibold text-white outline-none" value={campus || ""} onChange={(e) => { setCampusSel(e.target.value); setPage(1); }}>
+                <option value="" className="text-navy">All Campuses</option>
+                {campusList.map((c) => <option key={c.name} value={c.name} className="text-navy">{c.name}</option>)}
+              </select>
+              <ChevronDown className="pointer-events-none absolute right-3 size-4" />
+            </label>
+
+            <button type="button" onClick={save} disabled={saving || allLocked} className="flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60">
+              {allLocked ? <Lock className="size-4" /> : <Save className="size-4" />} {saving ? "Saving..." : allLocked ? "Attendance locked" : "Save attendance"}
+            </button>
           </div>
           <div className="flex items-center gap-2">
            
-            <button type="button" onClick={() => alert("Import ka feature abhi shamil nahi kiya gaya.")} className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-brand shadow-sm">
+            <button type="button" onClick={() => alert("The import feature has not been added yet.")} className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-brand shadow-sm">
               <Download className="size-4" /> Import
             </button>
             <button type="button" onClick={() => window.print()} className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-brand shadow-sm">
@@ -224,9 +253,17 @@ async function save() {
       </section>
 
       {/* Gender / Date */}
-      <section className="grid grid-cols-2 gap-3 print:hidden">
-        <div>
-          <label className="mb-1 block text-sm font-semibold text-navy">Gender</label>
+  <section className="grid grid-cols-3 gap-3 print:hidden">
+    <div>
+      <label className="mb-1 block text-sm font-semibold text-navy">Type</label>
+      <select className={field + " w-full py-2.5 text-sm"} value={typeSel} onChange={(e) => { setTypeSel(e.target.value); setPage(1); }}>
+        <option value="">Teachers &amp; Staff</option>
+        <option value="teacher">Teachers</option>
+        <option value="staff">Supporting Staff</option>
+      </select>
+    </div>
+    <div>
+      <label className="mb-1 block text-sm font-semibold text-navy">Gender</label>
           <select className={field + " w-full py-2.5 text-sm"} value={gender} onChange={(e) => { setGender(e.target.value); setPage(1); }}>
             <option value="">All</option>
             <option value="Male">Male</option>
@@ -237,12 +274,27 @@ async function save() {
           <label className="mb-1 block text-sm font-semibold text-navy">Date</label>
           <div className={field + " flex items-center gap-2 py-2.5 text-sm"}>
             <Calendar className="size-4 text-brand" />
-            <input type="date" className="w-full bg-transparent outline-none" value={date} onChange={(e) => setDate(e.target.value)} />
+            <input type="date" className="w-full bg-transparent outline-none" value={date} max={todayIso} min={isAdmin ? undefined : todayIso} onChange={(e) => setDate(e.target.value)} />
           </div>
         </div>
       </section>
 
-{allLocked && (
+{noMarking && (
+  <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-700">
+    <Lock className="size-4" />
+    {isSundayDate
+      ? "Sunday is a holiday. Attendance is not marked on this day and no salary is deducted."
+      : futureDate
+      ? "Attendance cannot be marked for a future date."
+      : "Only the admin can mark attendance for past dates. A day with no attendance marked counts as absent in the salary."}
+  </div>
+)}
+{viewOnly && (
+  <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-700">
+    <Lock className="size-4" /> {campus} attendance is view-only. You can only mark attendance of your own campus ({myCampus || "-"}).
+  </div>
+)}
+{allLocked && !viewOnly && !noMarking && (
   <div className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
     <Lock className="size-4" /> Attendance for this date is locked. You can view it but cannot change it.
   </div>
@@ -288,23 +340,26 @@ async function save() {
 
         <table className="w-full text-left text-sm">
           <thead className="bg-sky-50">
-            <tr>{["Sr. #", "Name", "CNIC No.", "Phone No.", "Gender", "Attendance"].map((h) => <th key={h} className="px-3 py-2 text-xs font-semibold text-navy">{h}</th>)}</tr>
+            <tr>{["Sr. #", "Name", "Type", "CNIC No.", "Phone No.", "Gender", "Attendance"].map((h) => <th key={h} className="px-3 py-2 text-xs font-semibold text-navy">{h}</th>)}</tr>
           </thead>
           <tbody>
-            {loading && <tr><td colSpan={6} className="p-4 text-center text-muted">Loading...</td></tr>}
-            {!loading && pageRows.length === 0 && <tr><td colSpan={6} className="p-4 text-center text-muted">Koi teacher nahi mila.</td></tr>}
+            {loading && <tr><td colSpan={7} className="p-4 text-center text-muted">Loading...</td></tr>}
+            {!loading && pageRows.length === 0 && <tr><td colSpan={7} className="p-4 text-center text-muted">No teachers found.</td></tr>}
             {pageRows.map((t, i) => {
               const st = statusOf(t);
               return (
-                <tr key={t.id} className="border-b border-slate-100">
+                <tr key={pkey(t)} className="border-b border-slate-100">
                   <td className="px-3 py-2 font-semibold text-navy">{startIdx + i + 1}</td>
                   <td className="px-3 py-2">
                     <div className="flex items-center gap-3">
                       <span className="grid size-8 shrink-0 place-items-center rounded-full bg-slate-200 text-slate-500"><User className="size-4" /></span>
-                      <span className="text-navy">{nameOf(t) || "-"}</span>
+                          <span className="text-navy">{nameOf(t) || "-"}{t._type === "staff" && t.designation && <small className="block text-[0.65rem] text-muted">{t.designation}</small>}</span>
                     </div>
                   </td>
-                  <td className="px-3 py-2 text-brand">{t.cnic || "-"}</td>
+                    <td className="px-3 py-2">
+    <span className={"whitespace-nowrap rounded-full px-3 py-0.5 text-xs font-medium " + (t._type === "staff" ? "bg-violet-100 text-violet-700" : "bg-sky-100 text-sky-700")}>{t._type === "staff" ? "Staff" : "Teacher"}</span>
+  </td>
+                  <td className="px-3 py-2 text-brand">{t.cnic || "-"}   </td>
                   <td className="px-3 py-2 text-brand">{t.phone || "-"}</td>
                   <td className="px-3 py-2 font-medium text-navy">{genderOf(t) || "-"}</td>
                   <td className="px-3 py-2">
@@ -335,9 +390,16 @@ async function save() {
           </span>
           <div className="flex items-center gap-3">
             <span>Rows per page</span>
-            <select className={field} value={perPage} onChange={(e) => { setPerPage(Number(e.target.value)); setPage(1); }}>
-              {[10, 20, 50].map((n) => <option key={n} value={n}>{n}</option>)}
-            </select>
+            <input
+              type="number"
+              min={1}
+              max={1000}
+              aria-label="Rows per page"
+              className={field + " w-16 text-center"}
+              value={perPageInput}
+              onChange={(e) => { setPerPageInput(e.target.value); setPage(1); }}
+              onBlur={() => setPerPageInput(String(perPage))}
+            />
             <div className="flex items-center gap-1.5">
               <button type="button" disabled={safePage <= 1} onClick={() => setPage(safePage - 1)} className="grid size-7 place-items-center rounded-md border border-slate-300 bg-white text-brand disabled:opacity-40"><ChevronLeft className="size-4" /></button>
               {pageNumbers.map((p) => (

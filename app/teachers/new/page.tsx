@@ -1,11 +1,12 @@
 "use client";
 
-import { useState, ReactNode } from "react";
+import { useState, useEffect, ReactNode } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, Camera, CloudUpload, RotateCcw, Save, User, BookOpen, FileText } from "lucide-react";
 import { campuses } from "@/components/campusData";
 import { supabase } from "@/components/supabaseClient";
+import { useProfile } from "@/components/profileContext";
 
 type Field = { key: string; label: string; type?: "text" | "date" | "select" | "number"; ph: string; req?: boolean; options?: string[]; span?: number };
 
@@ -37,7 +38,7 @@ const professional: Field[] = [
 ];
 
 const additional: Field[] = [
-  { key: "campus", label: "Campus", type: "select", ph: "Select campus", req: true, options: campuses.map((c) => c.name) },
+   { key: "campus", label: "Campus", type: "select", ph: "Select campus", req: true, options: campuses.filter((c) => !/^\s*all\b/i.test(c.name)).map((c) => c.name) },
   { key: "emergency_contact", label: "Emergency Contact", ph: "Enter emergency number" },
   { key: "address", label: "Residential Address", ph: "Enter residential address", span: 2 },
 ];
@@ -86,13 +87,17 @@ function Section({ title, icon: Icon, children }: { title: string; icon: typeof 
 
 export default function NewTeacherPage() {
   const router = useRouter();
+    const { isAdmin, campus: myCampus } = useProfile();
   const [form, setForm] = useState<Record<string, string>>({});
   const [photo, setPhoto] = useState<string | null>(null);
   const [files, setFiles] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
-
+  // campus user ke liye campus khud set ho jaye
+  useEffect(() => {
+    if (!isAdmin && myCampus) setForm((f) => ({ ...f, campus: myCampus }));
+  }, [isAdmin, myCampus]);
   const set = (k: string, v: string) => setForm((f) => ({ ...f, [k]: v }));
-  const reset = () => { setForm({}); setPhoto(null); setFiles({}); };
+  const reset = () => { setForm(!isAdmin && myCampus ? { campus: myCampus } : {}); setPhoto(null); setFiles({}); };
 
   function renderField(f: Field) {
     return (
@@ -102,10 +107,16 @@ export default function NewTeacherPage() {
           {f.req && <span className="text-red-500"> *</span>}
         </label>
         {f.type === "select" ? (
-          <select className={inputCls} value={form[f.key] || ""} onChange={(e) => set(f.key, e.target.value)}>
-            <option value="">{f.ph}</option>
-            {f.options?.map((o) => <option key={o} value={o}>{o}</option>)}
-          </select>
+          f.key === "campus" && !isAdmin ? (
+            <select className={inputCls + " cursor-not-allowed bg-slate-100"} value={myCampus} disabled>
+              <option value={myCampus}>{myCampus}</option>
+            </select>
+          ) : (
+            <select className={inputCls} value={form[f.key] || ""} onChange={(e) => set(f.key, e.target.value)}>
+              <option value="">{f.ph}</option>
+              {f.options?.map((o) => <option key={o} value={o}>{o}</option>)}
+            </select>
+          )
         ) : (
           <input
   className={inputCls}
@@ -124,24 +135,26 @@ export default function NewTeacherPage() {
   async function handleSave() {
     const missing = [...personal, ...professional, ...additional].filter((f) => f.req && !form[f.key]);
     if (missing.length) {
-      alert("Ye fields zaroori hain: " + missing.map((m) => m.label).join(", "));
+      alert("These fields are required: " + missing.map((m) => m.label).join(", "));
       return;
     }
     if (form.cnic.replace(/\D/g, "").length !== 13) {
-  alert("CNIC must have 13 digits (e.g. 35103-5432123-4).");
+  alert("CNIC must have 13 digits (e.g. 00000-0000000-0).");
   return;
 }
 if (form.phone.replace(/\D/g, "").length !== 11) {
-  alert("Phone number must have 11 digits (e.g. 0306-4430079).");
+  alert("Phone number must have 11 digits (e.g. 0000-0000000).");
   return;
 }
 if (form.emergency_contact && form.emergency_contact.replace(/\D/g, "").length !== 11) {
-  alert("Emergency contact must have 11 digits (e.g. 0306-4430079).");
+  alert("Emergency contact must have 11 digits (e.g. 0000-0000000).");
   return;
 }
     setSaving(true);
     const { error } = await supabase.from("teachers").insert({
+            
       ...form,
+            campus: isAdmin ? form.campus : myCampus,
       employee_id: form.employee_id || "T-" + String(Date.now()).slice(-6),
       experience_years: Number(form.experience_years) || 0,
       salary: Number(form.salary) || 0,
@@ -150,7 +163,7 @@ if (form.emergency_contact && form.emergency_contact.replace(/\D/g, "").length !
       status: "Active",
     });
     setSaving(false);
-    if (error) { alert("Save nahi hua: " + error.message); return; }
+    if (error) { alert("Failed to save: " + error.message); return; }
     router.push("/teachers");
   }
 

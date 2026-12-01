@@ -1,7 +1,7 @@
 "use client";
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import Link from "next/link";
 import {
   Search,
@@ -16,7 +16,6 @@ import {
   XCircle,
   Database,
   List,
-  Zap,
   Download,
   ChevronDown,
   Printer,
@@ -28,6 +27,10 @@ import {
 import { campuses } from "@/components/campusData";
 import { supabase } from "@/components/supabaseClient";
 import { buildXlsx } from "@/components/xlsxExport";
+import { paymentTypeLabel } from "@/components/feeRules";
+import { GRADES, normGrade } from "@/components/gradeData";
+import { buildFeeRegister, registerYearFor, registerYearLabel, pendingMonthsById } from "../../../components/feeRegister";
+import { buildFeeRegisterPrintHTML } from "@/components/feeRegisterPrint";
 
 const campusList = campuses.filter((c) => !/^\s*all\b/i.test(c.name));
 const card = "rounded-xl bg-white p-4 shadow-sm";
@@ -58,6 +61,18 @@ function fmtDate(s: string) {
   return !s || isNaN(d.getTime()) ? "-" : d.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
 }
 
+// read every row page by page, because the database returns at most 1000 rows per request
+async function readAllRows(table: string, cols: string): Promise<any[]> {
+  const out: any[] = [];
+  for (let p = 0; p < 50; p++) {
+    const { data, error } = await supabase.from(table).select(cols).range(p * 1000, p * 1000 + 999);
+    if (error) throw new Error(error.message);
+    out.push(...((data || []) as any[]));
+    if (!data || data.length < 1000) break;
+  }
+  return out;
+}
+
 const nameOf = (s: any) => String(s?.name ?? s?.full_name ?? s?.student_name ?? "Unnamed student");
 const fatherOf = (s: any) => String(s?.father_name ?? s?.father ?? "");
 const rollOf = (s: any) => String(s?.roll_number ?? s?.roll_no ?? "");
@@ -68,6 +83,10 @@ const isPaid = (r: any) =>
   String(r.status || "").toLowerCase() === "paid" || (amountOf(r) > 0 && paidOf(r) >= amountOf(r));
 const statusOf = (r: any): "Paid" | "Partially Paid" | "Not Paid" => (isPaid(r) ? "Paid" : paidOf(r) > 0 ? "Partially Paid" : "Not Paid");
 const dateOf = (r: any) => String(r.due_date || r.paid_date || r.created_at || "").slice(0, 10);
+
+// cell styles of the fee collection register (ruled, like the paper register)
+const regTh = "border-b border-r border-blue-400 px-2 py-1.5 text-center font-semibold text-navy";
+const regTd = "border-b border-r border-blue-300 px-2 py-1";
 
 function statusPill(s: string) {
   if (s === "Paid") return "bg-emerald-100 text-emerald-700";
@@ -94,6 +113,35 @@ export default function StudentFeeStatus() {
   const [dlBusy, setDlBusy] = useState(false);
   const [dlMenu, setDlMenu] = useState(false);
 
+  // fee collection register of every class (shown while no student is selected)
+  const [cw, setCw] = useState<{ students: any[]; fees: any[] } | null>(null);
+  const [cwError, setCwError] = useState("");
+  const baseYear = registerYearFor(new Date());
+  const [regYear, setRegYear] = useState(baseYear);
+
+  useEffect(() => {
+    async function loadClassData() {
+      try {
+        const [stu, fee] = await Promise.all([
+          readAllRows("students", "*"), // all columns, because the admission number column name can differ
+          readAllRows("student_fees", "*"),
+        ]);
+        setCw({ students: stu, fees: fee });
+      } catch (e: any) {
+        setCwError(e?.message || "Could not load the fee register.");
+      }
+    }
+    loadClassData();
+  }, []);
+
+  const register = useMemo(
+    () =>
+      cw
+        ? buildFeeRegister(cw.students, cw.fees, { campus: fCampus, grade: fClass, section: fSection }, regYear, { gradeOrder: GRADES, normGrade, typeLabel: paymentTypeLabel })
+        : null,
+    [cw, fCampus, fClass, fSection, regYear]
+  );
+
   useEffect(() => {
     setNow(new Date());
     async function load() {
@@ -115,7 +163,7 @@ export default function StudentFeeStatus() {
       (s) =>
         (!q || [nameOf(s), rollOf(s), String(s.id)].some((v) => v.toLowerCase().includes(q))) &&
         (!fCampus || sameText(s.campus, fCampus)) &&
-        (!fClass || gradeNumber(s.grade) === Number(fClass)) &&
+        (!fClass || normGrade(s.grade) === fClass) &&
         (!fSection || sameText(s.section, fSection))
     );
     if (found.length === 0) {
@@ -215,21 +263,21 @@ export default function StudentFeeStatus() {
     printReceipt(paid[0]);
   }
 
-  function downloadReport() {
-    if (!student) return alert("Please select a student first.");
-    if (rows.length === 0) return alert("There are no fee records to download.");
-    const q = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
-    const header = ["Month", "Fee Type", "Fee Amount", "Payment Status", "Paid Amount", "Campus", "Payment Date", "Receipt No"];
-    const lines = rows.map((r) =>
-      [monthLabel(r), r.fee_type, amountOf(r), statusOf(r), paidOf(r), campusLabel(r.campus), r.paid_date || "", r.receipt_no || ""].map(q).join(",")
+  // print the fee collection register, landscape, one class and section per page (follows the Campus / Class / Section filters above)
+  function printRegister() {
+    if (!register || register.registers.length === 0) return alert("There is no register to print.");
+    const w = window.open("", "_blank");
+    if (!w) return alert("Please allow pop-ups to print the register.");
+    w.document.write(
+      buildFeeRegisterPrintHTML(register, {
+        schoolName: "Muslim Model High School Pattoki",
+        filterText: `${fCampus || "All Campuses"} | ${fClass || "All Classes"} | ${fSection ? "Section " + fSection : "All Sections"}`,
+        printedOn: fmtDate(toISODate(new Date())),
+      })
     );
-    const blob = new Blob([[header.map(q).join(","), ...lines].join("\n")], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `fee_status_${nameOf(student).replace(/\s+/g, "_")}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+    w.document.close();
+    w.focus();
+    setTimeout(() => w.print(), 300);
   }
 
   // download the list of students whose fee is still pending (follows the Campus / Class / Section filters above)
@@ -249,7 +297,7 @@ export default function StudentFeeStatus() {
       };
       const [stu, fee] = await Promise.all([
         readAll("students", "id,name,grade,section,roll_no,roll_number,campus"),
-        readAll("student_fees", "student_id,student_name,roll_no,amount,paid_amount,status"),
+        readAll("student_fees", "student_id,student_name,roll_no,fee_type,period,due_date,paid_date,created_at,amount,paid_amount,status"),
       ]);
 
       const owed = (r: any) => (isPaid(r) ? 0 : pendingOf(r));
@@ -272,7 +320,7 @@ export default function StudentFeeStatus() {
           ({ st, pending }) =>
             pending > 0 &&
             (!fCampus || sameText(st.campus, fCampus)) &&
-            (!fClass || gradeNumber(st.grade) === Number(fClass)) &&
+            (!fClass || normGrade(st.grade) === fClass) &&
             (!fSection || sameText(st.section, fSection))
         )
         .sort(
@@ -287,17 +335,18 @@ export default function StudentFeeStatus() {
         return;
       }
 
-      const head = ["S.No.", "Student Name", "Class", "Section", "Roll No", "Pending Fee (Rs.)"];
-      const body: (string | number)[][] = list.map(({ st, pending }, i) => [
-        i + 1,
-        nameOf(st),
-        gradeNumber(st.grade) ? "Class " + gradeNumber(st.grade) : String(st.grade || "-"),
-        String(st.section || "-"),
-        rollOf(st) || "-",
-        Math.round(pending),
-      ]);
-      body.push(["", "Total", "", "", "", Math.round(list.reduce((t, x) => t + x.pending, 0))]);
-      const out = [head, ...body];
+      // which months are pending: the same logic as the fee collection register
+      const monthsOf = pendingMonthsById(stu, fee, paymentTypeLabel);
+
+      const head = ["S.No.", "Student Name", "Class", "Section", "Roll No", "Pending Months"];
+const body: (string | number)[][] = list.map(({ st }, i) => [
+  i + 1,
+  nameOf(st),
+  gradeNumber(st.grade) ? "Class " + gradeNumber(st.grade) : String(st.grade || "-"),
+  String(st.section || "-"),
+  rollOf(st) || "-",
+  monthsOf.get(String(st.id)) || "-",
+]);      const out = [head, ...body];
 
       let blob: Blob;
       if (format === "xlsx") {
@@ -332,12 +381,6 @@ export default function StudentFeeStatus() {
     .sort((a, b) => (String(a.paid_date || "") < String(b.paid_date || "") ? 1 : -1));
 
   const show = (t: string) => (loading ? "-" : t);
-
-  const quick = [
-    { name: "View All Campuses", note: "Access all campuses", icon: Building2, bg: "#eaf4ff", ic: "#1a6dff", onClick: () => setFeeCampus("") },
-    { name: "Download Fee Report", note: "Get detailed fee reports", icon: Download, bg: "#fdecf3", ic: "#ec2d6e", onClick: downloadReport },
-    { name: "Print Receipt", note: "Generate receipt for payment", icon: Printer, bg: "#f1ecff", ic: "#6d3df0", onClick: printLatestReceipt },
-  ];
 
   return (
     <main className="flex flex-col gap-3 p-5">
@@ -421,7 +464,7 @@ export default function StudentFeeStatus() {
               <span className="block text-[0.6rem] text-muted">Class</span>
               <select className="w-full bg-transparent text-xs outline-none" value={fClass} onChange={(e) => setFClass(e.target.value)}>
                 <option value="">All Classes</option>
-                {Array.from({ length: 10 }, (_, i) => <option key={i} value={i + 1}>Class {i + 1}</option>)}
+                {GRADES.map((g) => <option key={g} value={g}>{g}</option>)}
               </select>
             </div>
           </div>
@@ -456,8 +499,95 @@ export default function StudentFeeStatus() {
       </section>
 
       {!student ? (
-        <section className="rounded-xl bg-white p-12 text-center text-sm text-muted shadow-sm">
-          {loading ? "Loading..." : "Search for a student above to see the fee status."}
+        <section className="flex flex-col gap-3">
+          <div className={card + " flex items-start justify-between gap-3"}>
+            <div>
+              <h2 className="text-base font-semibold text-navy">Fee Collection Register</h2>
+              <p className="text-xs text-brand">
+                {fCampus || "All Campuses"} | {fClass || "All Classes"} | {fSection ? "Section " + fSection : "All Sections"}
+              </p>
+              <p className="text-xs text-muted">
+                One register for every class and section. Each month box shows all the fees received that month, added together, on top and the date of the last payment below. Search for a student above to see one student&apos;s fee status.
+              </p>
+            </div>
+            <div className="flex shrink-0 items-center gap-3">
+              <label className="flex items-center gap-2 text-xs text-navy">
+                Year
+                <select className="rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs outline-none" value={regYear} onChange={(e) => setRegYear(Number(e.target.value))}>
+                  {[baseYear - 3, baseYear - 2, baseYear - 1, baseYear, baseYear + 1].map((y) => <option key={y} value={y}>{registerYearLabel(y)}</option>)}
+                </select>
+              </label>
+              <button
+                type="button"
+                onClick={printRegister}
+                disabled={!register || register.registers.length === 0}
+                className="flex items-center gap-2 rounded-lg bg-brand px-5 py-2.5 text-xs font-medium text-white shadow-sm hover:opacity-90 disabled:opacity-60"
+              >
+                <Printer className="size-4" /> Print All Registers
+              </button>
+            </div>
+          </div>
+
+          {cwError && <div className={card + " text-center text-sm text-red-600"}>{cwError}</div>}
+          {!cwError && !register && <div className={card + " p-12 text-center text-sm text-muted"}>Loading...</div>}
+          {register && register.registers.length === 0 && (
+            <div className={card + " p-12 text-center text-sm text-muted"}>No students found for the selected Campus / Class / Section.</div>
+          )}
+
+          {register?.registers.map((r) => (
+            <div key={r.key} className="overflow-hidden rounded-xl border border-blue-300 bg-[#fbfcff] p-4 shadow-sm">
+              <div className="mb-3 text-center">
+                <h3 className="text-lg font-bold text-navy">Fee Collection Register</h3>
+                <div className="mt-1 flex items-center justify-between gap-3 text-sm font-semibold text-navy">
+                  <span>Year: {register.yearLabel}</span>
+                  <span>Class: {r.title}</span>
+                  <span>
+                    {r.students.length} student{r.students.length === 1 ? "" : "s"} | Collected: <b className="text-emerald-600">{money(r.collected)}</b>
+                  </span>
+                </div>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="border-l border-t border-blue-400 text-xs text-navy" style={{ minWidth: 1400, borderCollapse: "separate", borderSpacing: 0 }}>
+                  <thead>
+                    <tr className="bg-blue-100">
+                      <th className={regTh + " sticky z-10 bg-blue-100"} style={{ left: 0, width: 44, minWidth: 44 }}>S.No</th>
+                      <th className={regTh + " sticky z-10 bg-blue-100"} style={{ left: 44, width: 76, minWidth: 76 }}>Adm. No</th>
+                      <th className={regTh + " sticky z-10 bg-blue-100"} style={{ left: 120, width: 140, minWidth: 140 }}>Student Name</th>
+                      {register.months.map((m) => <th key={m} className={regTh} style={{ minWidth: 96 }}>{m.slice(0, 3)}</th>)}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {r.students.map((st) => (
+                      <tr key={st.id} className="bg-white hover:bg-blue-50">
+                        <td className={regTd + " sticky z-10 bg-white text-center"} style={{ left: 0 }}>{st.serial}</td>
+                        <td className={regTd + " sticky z-10 bg-white text-center"} style={{ left: 44 }}>{st.admissionNo}</td>
+                        <td className={regTd + " sticky z-10 whitespace-nowrap bg-white"} style={{ left: 120 }}>{st.name}</td>
+                        {st.cells.map((c, i) => (
+                          <td key={i} className="border-b border-r border-blue-300 p-0">
+                            <div className="h-5 overflow-hidden whitespace-nowrap border-b border-blue-200 text-center text-[11px] font-semibold leading-5 text-emerald-700">{c.amount > 0 ? Math.round(c.amount).toLocaleString("en-US") : ""}</div>
+                            <div className="h-5 overflow-hidden whitespace-nowrap text-center text-[10px] leading-5 text-navy">{c.dateText}</div>
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                    <tr className="h-8 bg-slate-100 font-semibold">
+                      <td colSpan={3} className={regTd + " sticky z-10 bg-slate-100"} style={{ left: 0 }}>Total collected</td>
+                      {r.monthTotals.map((t, i) => (
+                        <td key={i} className={regTd + " text-center text-emerald-700"}>{t > 0 ? Math.round(t).toLocaleString("en-US") : ""}</td>
+                      ))}
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ))}
+
+          {register && register.registers.length > 0 && (
+            <div className={card + " flex items-center justify-between text-sm"}>
+              <span className="text-navy">Total collected in {register.yearLabel} (all registers shown)</span>
+              <b className="text-emerald-600">{money(register.collected)}</b>
+            </div>
+          )}
         </section>
       ) : (
         <>
@@ -484,8 +614,8 @@ export default function StudentFeeStatus() {
             </Link>
           </section>
 
-          <section className="grid grid-cols-[3.1fr_1fr] gap-3">
-            {/* Left */}
+          <section>
+            {/* Fee details */}
             <div className={card + " flex flex-col gap-3"}>
               {/* tabs */}
               <div className="flex items-center gap-3">
@@ -503,6 +633,9 @@ export default function StudentFeeStatus() {
                     <x.icon className="size-4" /> {x.t}
                   </button>
                 ))}
+                <button type="button" onClick={printLatestReceipt} className="ml-auto flex items-center gap-2 rounded-lg bg-brand px-5 py-2.5 text-xs font-medium text-white hover:opacity-90">
+                  <Printer className="size-4" /> Print Receipt
+                </button>
               </div>
 
               {/* summary cards */}
@@ -547,10 +680,10 @@ export default function StudentFeeStatus() {
                   <h3 className="mb-2 flex items-center gap-2 text-base font-semibold text-navy">
                     <Calendar className="size-5 text-brand" /> Fee Status by Month <span className="text-sm font-normal text-brand">({feeCampus || "All Campuses"})</span>
                   </h3>
-                  <div className="max-h-[430px] overflow-y-auto">
+                  <div className="max-h-107.5 overflow-y-auto">
                     <table className="w-full text-left text-xs">
                       <thead className="sticky top-0 bg-blue-50">
-                        <tr>{["Month", "Fee Amount", "Payment Status", "Paid Amount", "Campus", "Payment Date", "Receipt No.", "Action"].map((h) => <th key={h} className="px-2 py-2 font-normal text-brand">{h}</th>)}</tr>
+                        <tr>{["Month", "Fee Amount", "Payment Status", "Paid Amount", "Campus", "Payment Date", "Payment Type", "Action"].map((h) => <th key={h} className="px-2 py-2 font-normal text-brand">{h}</th>)}</tr>
                       </thead>
                       <tbody>
                         {rows.length === 0 && <tr><td colSpan={8} className="p-5 text-center text-muted">No fee records for this student yet.</td></tr>}
@@ -564,7 +697,7 @@ export default function StudentFeeStatus() {
                               <td className="px-2 py-2 text-brand">{money(paidOf(r))}</td>
                               <td className="px-2 py-2 text-brand">{campusLabel(r.campus || student.campus)}</td>
                               <td className="px-2 py-2 text-brand">{r.paid_date ? fmtDate(String(r.paid_date)) : "-"}</td>
-                              <td className="px-2 py-2 text-brand">{r.receipt_no || "-"}</td>
+                              <td className="px-2 py-2 text-brand">{paymentTypeLabel(r.fee_type)}</td>
                               <td className="px-2 py-2">
                                 <button type="button" onClick={() => setView(r)} className="flex items-center gap-1 rounded-md bg-sky-100 px-3 py-1 text-brand">
                                   <Eye className="size-3.5" /> View
@@ -630,51 +763,6 @@ export default function StudentFeeStatus() {
                   </table>
                 </div>
               )}
-            </div>
-
-            {/* Right */}
-            <div className="flex flex-col gap-3">
-              <div className={card}>
-                <h3 className="mb-3 flex items-center gap-2 text-base font-semibold text-navy"><Building2 className="size-5 text-brand" /> Campus-wise Fee Status</h3>
-                <div className="flex flex-col gap-3">
-                  {campusCards.length === 0 && <p className="text-xs text-muted">No fee records yet.</p>}
-                  {campusCards.map((c) => (
-                    <button
-                      key={c.name}
-                      type="button"
-                      onClick={() => setFeeCampus(sameText(feeCampus, c.name) ? "" : c.name)}
-                      className={"flex items-center gap-3 rounded-xl border p-3 text-left " + (sameText(feeCampus, c.name) ? "border-brand bg-blue-50" : "border-slate-200 bg-white")}
-                    >
-                      <span className="grid size-12 shrink-0 place-items-center rounded-lg bg-blue-50 text-brand"><Building2 className="size-6" /></span>
-                      <div className="flex-1 text-xs">
-                        <b className="block text-sm font-medium text-brand">{campusLabel(c.name)}</b>
-                        <span className="text-emerald-600">Paid: {c.paid}</span>  |  <span className="text-red-500">Pending: {c.pending}</span>
-                        <div className="mt-1.5 flex items-center gap-2">
-                          <div className="flex h-1.5 flex-1 overflow-hidden rounded-full bg-red-400">
-                            <div className="bg-emerald-500" style={{ width: c.percent + "%" }} />
-                          </div>
-                          <span className="text-[0.65rem] text-brand">{c.percent}%</span>
-                        </div>
-                      </div>
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className={card}>
-                <h3 className="mb-3 flex items-center gap-2 text-base font-semibold text-navy"><Zap className="size-5 text-brand" /> Quick Actions</h3>
-                <div className="flex flex-col gap-2.5">
-                  {quick.map((q) => (
-                    <button key={q.name} type="button" onClick={q.onClick} className="flex items-center gap-3 rounded-xl p-3 text-left hover:opacity-90" style={{ background: q.bg }}>
-                      <span className="grid size-11 shrink-0 place-items-center rounded-full text-white" style={{ background: q.ic }}><q.icon className="size-5" /></span>
-                      <div>
-                        <b className="block text-sm font-medium text-navy">{q.name}</b>
-                        <small className="text-[0.65rem] text-brand">{q.note}</small>
-                      </div>
-                    </button>
-                  ))}
-                </div>
-              </div>
             </div>
           </section>
         </>

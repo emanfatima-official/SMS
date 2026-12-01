@@ -26,6 +26,7 @@ import {
   Activity,
   Info,
   X,
+  Lock,
 } from "lucide-react";
 import Link from "next/link";
 import { campuses as allCampuses } from "@/components/campusData";
@@ -46,7 +47,8 @@ interface Teacher {
   status: string;
   campus: string;
   created: string;
-  raw: Row;
+    raw: Row;
+  kind: "Teacher" | "Staff";
 }
 
 const card = "rounded-xl border border-slate-100 bg-white p-3 shadow-sm";
@@ -57,6 +59,7 @@ const avatarColors = ["#1a6dff", "#12c47a", "#f5a623", "#ef4444", "#9b4dff", "#0
 function sameText(a: unknown, b: unknown) {
   return String(a ?? "").trim().toLowerCase() === String(b ?? "").trim().toLowerCase();
 }
+const realId = (id: string) => id.replace(/^staff-/, "");
 function normGender(g: unknown): "Male" | "Female" | "" {
   const v = String(g ?? "").trim().toLowerCase();
   if (["male", "m", "boy"].includes(v)) return "Male";
@@ -123,7 +126,7 @@ function Modal({ title, onClose, children }: { title: string; onClose: () => voi
         <div className="mb-3 flex items-center">
           <h3 className="mr-auto text-sm font-semibold text-navy">{title}</h3>
           <button type="button" onClick={onClose} aria-label="Close">
-            <X className="size-5 text-muted" />
+            <X className="size-5 text-slate-700" />
           </button>
         </div>
         {children}
@@ -136,17 +139,16 @@ const emptyForm = { name: "", empId: "", gender: "Male", designation: "", subjec
 
 export default function TeacherDashboard() {
   // the admin sees every campus, a campus user sees only their own campus
-  const { profile, isAdmin, campus: myCampus } = useProfile();
+  const { profile, isAdmin, campus: myCampus, ownsCampus } = useProfile();
 
   const [rows, setRows] = useState<Row[]>([]);
   const [staffRows, setStaffRows] = useState<Row[]>([]);
   const [loading, setLoading] = useState(true);
   const [now, setNow] = useState<Date | null>(null);
 
-  const [campusSel, setCampusSel] = useState("");
-  // a campus user is always locked to their own campus
-  const campus = isAdmin ? campusSel : myCampus;
-  const campusChoices = isAdmin ? campuses : campuses.filter((c) => sameText(c.name, myCampus));
+  const [campusSel, setCampusSel] = useState<string | null>(null);
+  const campus = campusSel ?? myCampus; // shuru mein apna campus, baad mein koi bhi dekh sakte hain
+  const campusChoices = campuses;
 
   const [gender, setGender] = useState("");
   const [fromDate, setFromDate] = useState("");
@@ -165,17 +167,13 @@ export default function TeacherDashboard() {
 
   async function loadData() {
     setLoading(true);
-    let tq = supabase.from("teachers").select("*");
-    let sq = supabase.from("staff").select("*");
-    if (!isAdmin) {
-      // a campus user only receives the data of their own campus
-      tq = tq.ilike("campus", myCampus);
-      sq = sq.ilike("campus", myCampus);
-    }
-    const [t, s] = await Promise.all([tq, sq]);
+    const [t, s] = await Promise.all([
+      supabase.from("teachers").select("*"),
+      supabase.from("staff").select("*"),
+    ]);
     if (t.error) console.log(t.error);
-    else setRows(((t.data || []) as Row[]).filter((r) => isAdmin || sameText(r.campus, myCampus)));
-    if (!s.error) setStaffRows(((s.data || []) as Row[]).filter((r) => isAdmin || sameText(r.campus, myCampus)));
+    else setRows((t.data || []) as Row[]);
+    if (!s.error) setStaffRows((s.data || []) as Row[]);
     setLoading(false);
   }
 
@@ -213,6 +211,7 @@ export default function TeacherDashboard() {
     campus: String(r.campus ?? ""),
     created: String(r.created_at ?? ""),
     raw: r,
+    kind: "Teacher",
   }));
 
   // ---------- Filters ----------
@@ -226,6 +225,23 @@ export default function TeacherDashboard() {
   };
   const base = teachers.filter((t) => (!campus || sameText(t.campus, campus)) && inRange(t.created));
   const scoped = base.filter((t) => !gender || t.gender === gender);
+    const staffList: Teacher[] = staffRows.map((r) => ({
+    id: "staff-" + String(r.id),
+    name: String(r.name ?? "Unnamed staff"),
+    empId: String(r.employee_id ?? ""),
+    gender: normGender(r.gender),
+    designation: String(r.designation ?? ""),
+    subject: "",
+    status: String(r.status || "Active"),
+    campus: String(r.campus ?? ""),
+    created: String(r.created_at ?? ""),
+    raw: r,
+    kind: "Staff",
+  }));
+  const allPeople: Teacher[] = [
+    ...scoped,
+    ...staffList.filter((t) => (!campus || sameText(t.campus, campus)) && inRange(t.created) && (!gender || t.gender === gender)),
+  ];
 
   const total = scoped.length;
   const male = scoped.filter((t) => t.gender === "Male").length;
@@ -246,7 +262,7 @@ export default function TeacherDashboard() {
 
   // ---------- List ----------
   const q = search.trim().toLowerCase();
-  const filtered = scoped.filter((t) => !q || [t.name, t.empId, t.designation, t.subject].some((v) => v.toLowerCase().includes(q)));
+  const filtered = allPeople.filter((t) => !q || [t.name, t.empId, t.designation, t.subject].some((v) => v.toLowerCase().includes(q)));
   const totalPages = Math.max(1, Math.ceil(filtered.length / perPage));
   const currentPage = Math.min(page, totalPages);
   const pageRows = filtered.slice((currentPage - 1) * perPage, currentPage * perPage);
@@ -263,6 +279,7 @@ export default function TeacherDashboard() {
     setModal("form");
   }
   function openEdit(t: Teacher) {
+        if (!ownsCampus(t.campus))return alert("You can only edit teachers from your own campus.");
     setMenuId(null);
     setEditingId(t.id);
     setForm({ name: t.name, empId: t.empId, gender: t.gender || "Male", designation: t.designation, subject: t.subject, status: t.status, campus: t.campus });
@@ -278,18 +295,22 @@ export default function TeacherDashboard() {
     // a campus user can only save teachers into their own campus
     const saveCampus = isAdmin ? form.campus : myCampus;
     if (!saveCampus) return alert("Please select a campus.");
+    if (!ownsCampus(saveCampus))return alert("You can only save teachers into your own campus.");
     setBusy(true);
-    const payload: Row = {
-      [nameKey]: form.name.trim(),
-      [empKey]: form.empId.trim(),
-      gender: form.gender,
-      [designationKey]: form.designation.trim(),
-      [subjectKey]: form.subject.trim(),
-      status: form.status,
-      campus: saveCampus,
-    };
+    const isStaffEdit = !!editingId && editingId.startsWith("staff-");
+    const payload: Row = isStaffEdit
+      ? { name: form.name.trim(), gender: form.gender, designation: form.designation.trim(), status: form.status, campus: saveCampus }
+      : {
+          [nameKey]: form.name.trim(),
+          [empKey]: form.empId.trim(),
+          gender: form.gender,
+          [designationKey]: form.designation.trim(),
+          [subjectKey]: form.subject.trim(),
+          status: form.status,
+          campus: saveCampus,
+        };
     const { error } = editingId
-      ? await supabase.from("teachers").update(payload).eq("id", editingId)
+      ? await supabase.from(isStaffEdit ? "staff" : "teachers").update(payload).eq("id", realId(editingId))
       : await supabase.from("teachers").insert(payload);
     setBusy(false);
     if (error) return alert("Could not save: " + error.message);
@@ -298,16 +319,20 @@ export default function TeacherDashboard() {
   }
 
   async function setStatus(t: Teacher, status: string) {
+        if (!ownsCampus(t.campus)) return alert("You can only change the status of teachers from your own campus.");
     setMenuId(null);
-    const { error } = await supabase.from("teachers").update({ status }).eq("id", t.id);
+    const isStaff = t.id.startsWith("staff-");
+    const { error } = await supabase.from(isStaff ? "staff" : "teachers").update({ status }).eq("id", t.id.replace(/^staff-/, ""));
     if (error) return alert("Could not change status: " + error.message);
     loadData();
   }
 
   async function deleteTeacher(t: Teacher) {
+        if (!ownsCampus(t.campus)) return alert("You can only delete teachers from your own campus.");
     setMenuId(null);
     if (!confirm(`Delete teacher "${t.name}"? This cannot be undone.`)) return;
-    const { error } = await supabase.from("teachers").delete().eq("id", t.id);
+    const isStaff = t.id.startsWith("staff-");
+    const { error } = await supabase.from(isStaff ? "staff" : "teachers").delete().eq("id", t.id.replace(/^staff-/, ""));
     if (error) return alert("Could not delete: " + error.message);
     loadData();
   }
@@ -382,8 +407,8 @@ export default function TeacherDashboard() {
   function exportCSV() {
     if (filtered.length === 0) return alert("There are no teachers to export.");
     const esc = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
-    const header = ["Name", "Employee ID", "Gender", "Designation", "Subject", "Status", "Campus"];
-    const lines = filtered.map((t) => [t.name, t.empId, t.gender, t.designation, t.subject, t.status, t.campus].map(esc).join(","));
+       const header = ["Type", "Name", "Employee ID", "Gender", "Designation", "Subject", "Status", "Campus"];
+    const lines = filtered.map((t) => [t.kind, t.name, t.empId, t.gender, t.designation, t.subject, t.status, t.campus].map(esc).join(","));
     const blob = new Blob(["\uFEFF" + [header.map(esc).join(","), ...lines].join("\n")], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -394,67 +419,54 @@ export default function TeacherDashboard() {
   }
 
   const show = (n: number) => (loading ? "-" : n.toLocaleString());
+    const editingStaff = !!editingId && editingId.startsWith("staff-");
 
   const statCards = [
-    { title: "Total Teachers", value: show(total), sub: "", icon: Users, bg: "bg-blue-100", color: "text-brand", tc: "text-navy" },
+    { title: "Total Teachers", value: show(total), sub: "", icon: Users, bg: "bg-blue-100", color: "text-slate-700", tc: "text-navy" },
     { title: "Male", value: show(male), sub: `(${malePct.toFixed(1)}%)`, icon: UserRound, bg: "bg-sky-100", color: "text-blue-600", tc: "text-navy" },
     { title: "Female", value: show(female), sub: `(${femalePct.toFixed(1)}%)`, icon: UserRound, bg: "bg-pink-100", color: "text-pink-500", tc: "text-pink-500" },
     { title: "Supporting Staff", value: show(supporting), sub: "", icon: Users, bg: "bg-emerald-100", color: "text-emerald-600", tc: "text-navy" },
   ];
 
   return (
-    <main className="flex flex-col gap-2.5 p-3">
-      {/* Top bar */}
-      <header className="flex h-10 items-center gap-4">
-        <div className={field + " flex max-w-xl flex-1 items-center gap-2 rounded-full bg-sky-50 py-2"}>
-          <Search className="size-4 text-brand" />
-          <input className="w-full bg-transparent outline-none" placeholder="Search here..." value={search} onChange={(e) => setSearch(e.target.value)} />
+        <main className="flex flex-col gap-2.5 px-3 pb-3 pt-2">
+      
+
+      {/* Title row */}
+      <section className="flex items-start justify-between gap-3">
+        <div>
+                    <h1 className="text-4xl font-bold leading-tight text-navy">Teacher Dashboard</h1>
+          <p className="text-xs text-slate-700">Manage your teaching staff, classes and examination details across all campuses.</p>
         </div>
-        <div className="ml-auto flex items-center gap-4">
-          <Bell className="size-5 text-brand" />
+                <div className="flex flex-col items-end gap-2.5">
           <div className="flex items-center gap-2">
             <div className="grid size-9 place-items-center rounded-full bg-navy text-sm text-white">
               {(profile?.fullName || "A").trim()[0]?.toUpperCase()}
             </div>
             <div className="leading-tight">
               <b className="text-sm text-navy">{profile?.fullName || "Admin"}</b>
-              <small className="block text-[0.7rem] text-muted">{isAdmin ? "Administrator" : "Campus Staff"}</small>
+              <small className="block text-[0.7rem] text-slate-700">{isAdmin ? "Administrator" : "Campus Staff"}</small>
             </div>
           </div>
-        </div>
-      </header>
-
-      {/* Title row */}
-      <section className="flex items-start justify-between gap-3">
-        <div>
-          <h1 className="text-[1.7rem] font-bold leading-tight text-navy">Teacher Dashboard</h1>
-          <p className="text-xs text-brand">Manage your teaching staff, classes and examination details across all campuses.</p>
-        </div>
-        <div className="flex flex-col items-end gap-2.5">
-          <div className="flex items-center gap-4 text-[0.7rem] text-brand">
+          <div className="flex items-center gap-4 text-[0.7rem] text-slate-700">
             <span className="flex items-center gap-1.5"><Calendar className="size-4" />{now ? now.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" }) : ""}</span>
             <span className="flex items-center gap-1.5"><Clock className="size-4" />{now ? now.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" }) : ""}</span>
             <label className="relative flex items-center gap-2 rounded-lg bg-violet-600 px-4 py-2 text-white shadow-sm">
               <Building2 className="size-4" />
-              {isAdmin ? (
-                <>
-                  <select className="cursor-pointer appearance-none bg-transparent pr-6 text-xs font-semibold text-white outline-none" value={campusSel} onChange={(e) => setCampusSel(e.target.value)}>
-                    <option value="" className="text-navy">All Campuses</option>
-                    {campuses.map((c) => <option key={c.name} value={c.name} className="text-navy">{c.name}</option>)}
-                  </select>
-                  <ChevronDown className="pointer-events-none absolute right-3 size-4" />
-                </>
-              ) : (
-                <span className="text-xs font-semibold">{myCampus}</span>
-              )}
+                          <select className="cursor-pointer appearance-none bg-transparent pr-6 text-xs font-semibold text-white outline-none" value={campus || ""} onChange={(e) => setCampusSel(e.target.value)}>
+                <option value="" className="text-navy">All Campuses</option>
+                {campuses.map((c) => <option key={c.name} value={c.name} className="text-navy">{c.name}</option>)}
+              </select>
+                           <ChevronDown className="pointer-events-none absolute right-3 size-4" />
             </label>
+            
           </div>
           <div className="flex items-center gap-2">
             <input ref={importRef} type="file" accept=".csv" className="hidden" onChange={importCSV} />
-            <button type="button" onClick={() => importRef.current?.click()} disabled={busy} className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-brand shadow-sm disabled:opacity-60">
+            <button type="button" onClick={() => importRef.current?.click()} disabled={busy} className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-slate-700 shadow-sm disabled:opacity-60">
               <Upload className="size-4" /> Import
             </button>
-            <button type="button" onClick={exportCSV} className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-brand shadow-sm">
+            <button type="button" onClick={exportCSV} className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-slate-700 shadow-sm">
               <Download className="size-4" /> Export
             </button>
           </div>
@@ -464,16 +476,16 @@ export default function TeacherDashboard() {
       {/* Gender + date filters */}
       <section className="grid grid-cols-2 gap-5">
         <div>
-          <label className="mb-0.5 block text-xs font-semibold text-navy">Gender</label>
-          <select className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-brand outline-none" value={gender} onChange={(e) => setGender(e.target.value)}>
+          <label className="mb-0.5 block text-base font-semibold text-navy">Gender</label>
+          <select className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-700 outline-none" value={gender} onChange={(e) => setGender(e.target.value)}>
             <option value="">All</option>
             <option value="Male">Male</option>
             <option value="Female">Female</option>
           </select>
         </div>
         <div className="relative">
-          <label className="mb-0.5 block text-xs font-semibold text-navy">Date</label>
-          <button type="button" onClick={() => setShowRange(!showRange)} className="flex w-full items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-left text-sm text-brand">
+          <label className="mb-0.5 block text-base font-semibold text-navy">Date</label>
+          <button type="button" onClick={() => setShowRange(!showRange)} className="flex w-full items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-left text-sm text-slate-700">
             <Calendar className="size-4" />
             <span>
               {fromDate || toDate ? `${fromDate ? fmtDate(fromDate) : "Start"} - ${toDate ? fmtDate(toDate) : "Any"}` : "Select dates"}
@@ -502,7 +514,7 @@ export default function TeacherDashboard() {
                   onChange={(e) => setToDate(e.target.value)}
                 />
                 <div className="mt-3 flex items-center justify-between">
-                  <button type="button" onClick={() => { setFromDate(""); setToDate(""); }} className="text-xs font-semibold text-brand">Clear</button>
+                  <button type="button" onClick={() => { setFromDate(""); setToDate(""); }} className="text-xs font-semibold text-slate-700">Clear</button>
                   <button type="button" onClick={() => setShowRange(false)} className="rounded-lg bg-blue-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-blue-700">Done</button>
                 </div>
               </div>
@@ -514,14 +526,14 @@ export default function TeacherDashboard() {
       {/* Stats */}
       <section className="grid grid-cols-4 gap-3">
         {statCards.map((s) => (
-          <div key={s.title} className="flex items-center gap-4 rounded-xl border border-slate-100 bg-white px-5 py-3 shadow-sm">
+          <div key={s.title} className="flex items-center gap-4 rounded-xl border border-slate-100 bg-white px-5 py-5 shadow-sm">
             <div className={"grid size-12 shrink-0 place-items-center rounded-full " + s.bg}>
               <s.icon className={"size-5 " + s.color} />
             </div>
             <div className="leading-tight">
-              <h4 className={"text-xs font-semibold " + s.tc}>{s.title}</h4>
+              <h4 className={"text-base font-semibold " + s.tc}>{s.title}</h4>
               <div className="text-[1.65rem] font-bold text-navy">{s.value}</div>
-              {s.sub && <div className="text-[0.65rem] text-brand">{s.sub}</div>}
+              {s.sub && <div className="text-[0.65rem] text-slate-700">{s.sub}</div>}
             </div>
           </div>
         ))}
@@ -531,17 +543,17 @@ export default function TeacherDashboard() {
       <section className="grid grid-cols-[444fr_563fr_236fr] gap-2.5">
         {/* Staff by gender */}
         <div className={card}>
-          <h3 className="mb-2 flex items-center gap-2 text-sm font-semibold text-navy"><PieChart className="size-4 text-brand" /> Staff by Gender</h3>
+          <h3 className="mb-2 flex items-center gap-2 text-sm font-semibold text-navy"><PieChart className="size-4 text-slate-700" /> Staff by Gender</h3>
           <div className="flex items-center justify-around">
             <div className="grid size-[8.5rem] shrink-0 place-items-center rounded-full" style={{ background: donut }}>
-              <span className="grid size-[5.4rem] place-content-center rounded-full bg-white text-center text-[0.6rem] text-muted">
-                <b className="text-xl leading-none text-navy">{male + female}</b>
+              <span className="grid size-[5.4rem] place-content-center rounded-full bg-white text-center text-[0.6rem] text-slate-700">
+                <b className="text-2xl leading-none text-navy">{male + female}</b>
                 Total Staff
               </span>
             </div>
             <ul className="space-y-2.5 text-sm">
-              <li className="flex items-center gap-3 text-brand"><i className="size-3 rounded-full bg-[#1a8cff]" /> Male <b className="ml-auto pl-6 text-navy">{male}</b> <span>{malePct.toFixed(1)}%</span></li>
-              <li className="flex items-center gap-3 text-brand"><i className="size-3 rounded-full bg-[#ff3d9a]" /> Female <b className="ml-auto pl-6 text-navy">{female}</b> <span>{femalePct.toFixed(1)}%</span></li>
+              <li className="flex items-center gap-3 text-slate-700"><i className="size-3 rounded-full bg-[#1a8cff]" /> Male <b className="ml-auto pl-6 text-navy">{male}</b> <span>{malePct.toFixed(1)}%</span></li>
+              <li className="flex items-center gap-3 text-slate-700"><i className="size-3 rounded-full bg-[#ff3d9a]" /> Female <b className="ml-auto pl-6 text-navy">{female}</b> <span>{femalePct.toFixed(1)}%</span></li>
             </ul>
           </div>
         </div>
@@ -549,12 +561,12 @@ export default function TeacherDashboard() {
         {/* Staff by campus */}
         <div className={card}>
           <div className="mb-1 flex items-center">
-            <h3 className="mr-auto flex items-center gap-2 text-sm font-semibold text-navy"><BarChart3 className="size-4 text-brand" /> Staff by Campus</h3>
-            <span className="mr-3 flex items-center gap-1 text-[0.65rem] text-brand"><i className="size-2 rounded-full bg-[#1a6dff]" /> Male</span>
-            <span className="flex items-center gap-1 text-[0.65rem] text-brand"><i className="size-2 rounded-full bg-[#ff3d9a]" /> Female</span>
+            <h3 className="mr-auto flex items-center gap-2 text-sm font-semibold text-navy"><BarChart3 className="size-4 text-slate-700" /> Staff by Campus</h3>
+            <span className="mr-3 flex items-center gap-1 text-[0.65rem] text-slate-700"><i className="size-2 rounded-full bg-[#1a6dff]" /> Male</span>
+            <span className="flex items-center gap-1 text-[0.65rem] text-slate-700"><i className="size-2 rounded-full bg-[#ff3d9a]" /> Female</span>
           </div>
           <div className="flex gap-2">
-            <div className="flex h-[7.5rem] flex-col-reverse justify-between text-[0.6rem] text-brand">
+            <div className="flex h-[7.5rem] flex-col-reverse justify-between text-[0.6rem] text-slate-700">
               {axis.map((a) => <span key={a}>{a}</span>)}
             </div>
             <div className="flex flex-1 flex-col">
@@ -573,7 +585,7 @@ export default function TeacherDashboard() {
                 ))}
               </div>
               <div className="mt-1 flex justify-around gap-2 px-2">
-                {byCampus.map((c) => <span key={c.name} className="flex-1 text-center text-[0.62rem] leading-tight text-brand">{c.name}</span>)}
+                {byCampus.map((c) => <span key={c.name} className="flex-1 text-center text-[0.62rem] leading-tight text-slate-700">{c.name}</span>)}
               </div>
             </div>
           </div>
@@ -581,9 +593,9 @@ export default function TeacherDashboard() {
 
         {/* Quick actions */}
         <div className={card}>
-          <h3 className="mb-2 flex items-center gap-2 text-sm font-semibold text-navy"><Zap className="size-4 text-brand" /> Quick Actions</h3>
+          <h3 className="mb-2 flex items-center gap-2 text-sm font-semibold text-navy"><Zap className="size-4 text-slate-700" /> Quick Actions</h3>
           <div className="flex flex-col gap-2">
-            <Link href="/teachers/new" className="flex items-center justify-center gap-3 rounded-lg bg-sky-100 py-3 text-xs font-medium text-brand hover:bg-sky-200">
+            <Link href="/teachers/new" className="flex items-center justify-center gap-3 rounded-lg bg-sky-100 py-3 text-xs font-medium text-slate-700 hover:bg-sky-200">
               <UserPlus className="size-5" /> Add Teacher
             </Link>
             <Link href="/teachers/staff/new" className="flex items-center justify-center gap-3 rounded-lg bg-emerald-100 py-3 text-xs font-medium text-emerald-700 hover:bg-emerald-200">
@@ -598,45 +610,54 @@ export default function TeacherDashboard() {
         {/* Teachers list */}
         <div className={card + " col-span-full"}>
           <div className="mb-2 flex items-center gap-3">
-            <h3 className="mr-auto flex items-center gap-2 text-sm font-semibold text-navy"><List className="size-4 text-brand" /> Teachers List</h3>
+            <h3 className="mr-auto flex items-center gap-2 text-sm font-semibold text-navy"><List className="size-4 text-slate-700" /> Teachers List</h3>
             <div className={field + " flex w-72 items-center gap-2"}>
-              <Search className="size-3.5 text-brand" />
+              <Search className="size-3.5 text-slate-700" />
               <input className="w-full bg-transparent text-[0.7rem] outline-none" placeholder="Search by Name, ID, Designation, or Subject..." value={search} onChange={(e) => setSearch(e.target.value)} />
             </div>
-            <button type="button" onClick={() => { setSearch(""); setGender(""); setFromDate(""); setToDate(""); }} className="text-[0.7rem] font-medium text-brand">View All →</button>
+            <button type="button" onClick={() => { setSearch(""); setGender(""); setFromDate(""); setToDate(""); }} className="text-[0.7rem] font-medium text-slate-700">View All →</button>
           </div>
 
           <table className="w-full text-left text-[0.72rem]">
             <thead className="bg-blue-50">
-              <tr>{["Name", "Employee ID", "Gender", "Designation", "Subject", "Status", "Actions"].map((h) => <th key={h} className="px-2 py-1.5 font-medium text-navy">{h}</th>)}</tr>
+              <tr>{["Name", "Type", "Employee ID", "Gender", "Designation", "Subject", "Status", "Actions"].map((h) => <th key={h} className="px-2 py-1.5 font-medium text-navy">{h}</th>)}</tr>
             </thead>
             <tbody>
-              {loading && <tr><td colSpan={7} className="p-4 text-center text-muted">Loading...</td></tr>}
-              {!loading && pageRows.length === 0 && <tr><td colSpan={7} className="p-4 text-center text-muted">No teachers found.</td></tr>}
+              {loading && <tr><td colSpan={8} className="p-4 text-center text-slate-700">Loading...</td></tr>}
+              {!loading && pageRows.length === 0 && <tr><td colSpan={8} className="p-4 text-center text-slate-700">No teachers found.</td></tr>}
               {pageRows.map((t) => (
                 <tr key={t.id} className="border-b border-slate-100">
                   <td className="px-2 py-1">
-                    <div className="flex items-center gap-2 text-brand">
+                    <div className="flex items-center gap-2 text-slate-700">
                       <span className="grid size-7 place-items-center rounded-full text-[0.65rem] font-bold text-white" style={{ background: avatarColors[(t.name.charCodeAt(0) || 0) % avatarColors.length] }}>
                         {t.name.trim()[0]?.toUpperCase() || "T"}
                       </span>
                       {t.name}
                     </div>
                   </td>
-                  <td className="px-2 py-1 text-brand">{t.empId || "-"}</td>
+                                    <td className="px-2 py-1">
+                    <span className={"rounded-full px-3 py-0.5 " + (t.kind === "Staff" ? "bg-emerald-100 text-emerald-700" : "bg-blue-100 text-blue-700")}>{t.kind}</span>
+                  </td>
+                  <td className="px-2 py-1 ">{t.empId || "-"}</td>
                   <td className="px-2 py-1">
                     {t.gender ? (
                       <span className={"rounded-full px-3 py-0.5 " + (t.gender === "Female" ? "bg-pink-100 text-pink-600" : "bg-sky-100 text-blue-600")}>{t.gender}</span>
                     ) : "-"}
                   </td>
-                  <td className="px-2 py-1 text-brand">{t.designation || "-"}</td>
-                  <td className="px-2 py-1 text-brand">{t.subject || "-"}</td>
+                  <td className="px-2 py-1 text-slate-700">{t.designation || "-"}</td>
+                  <td className="px-2 py-1 text-slate-700">{t.subject || "-"}</td>
                   <td className="px-2 py-1"><span className={"rounded-full px-3 py-0.5 " + statusClass(t.status)}>{t.status}</span></td>
                   <td className="relative px-2 py-1">
                     <span className="flex items-center gap-2">
-                      <button type="button" onClick={() => openView(t)} aria-label="View teacher" className="grid size-7 place-items-center rounded-full bg-sky-100 text-brand"><Eye className="size-3.5" /></button>
-                      <button type="button" onClick={() => openEdit(t)} aria-label="Edit teacher" className="grid size-7 place-items-center rounded-full bg-sky-100 text-brand"><Pencil className="size-3.5" /></button>
-                      <button type="button" onClick={() => setMenuId(menuId === t.id ? null : t.id)} aria-label="More actions" className="grid size-7 place-items-center rounded-full bg-sky-100 text-brand"><MoreHorizontal className="size-3.5" /></button>
+                      <button type="button" onClick={() => openView(t)} aria-label="View teacher" className="grid size-7 place-items-center rounded-full bg-sky-100 text-slate-700"><Eye className="size-3.5" /></button>
+                                            {ownsCampus(t.campus) ? (
+                        <>
+                          <button type="button" onClick={() => openEdit(t)} aria-label="Edit teacher" className="grid size-7 place-items-center rounded-full bg-sky-100 text-slate-700"><Pencil className="size-3.5" /></button>
+                          <button type="button" onClick={() => setMenuId(menuId === t.id ? null : t.id)} aria-label="More actions" className="grid size-7 place-items-center rounded-full bg-sky-100 text-slate-700"><MoreHorizontal className="size-3.5" /></button>
+                        </>
+                      ) : (
+                        <span title="View only (teacher from another campus)" className="grid size-7 place-items-center"><Lock className="size-3.5 text-slate-300" /></span>
+                      )}
                     </span>
                     {menuId === t.id && (
                       <>
@@ -655,7 +676,7 @@ export default function TeacherDashboard() {
             </tbody>
           </table>
 
-          <div className="mt-2 flex items-center justify-between text-[0.7rem] text-brand">
+          <div className="mt-2 flex items-center justify-between text-[0.7rem] text-slate-700">
             <span className="flex items-center gap-2">
               <Info className="size-4" />
               Showing {filtered.length === 0 ? 0 : (currentPage - 1) * perPage + 1} - {Math.min(currentPage * perPage, filtered.length)} of {filtered.length} teachers
@@ -688,13 +709,13 @@ export default function TeacherDashboard() {
               .filter(([k]) => k !== "id")
               .map(([k, v]) => (
                 <div key={k} className="flex justify-between gap-4 border-b border-slate-100 py-2 last:border-0">
-                  <span className="capitalize text-muted">{k.replace(/_/g, " ")}</span>
+                  <span className="capitalize text-slate-700">{k.replace(/_/g, " ")}</span>
                   <b className="text-right text-navy">{v === null || v === "" ? "-" : String(v)}</b>
                 </div>
               ))}
           </div>
           <div className="mt-4 flex justify-end">
-            <button type="button" onClick={() => openEdit(active)} className="rounded-lg bg-brand px-4 py-1.5 text-xs text-white">Edit</button>
+            {ownsCampus(active.campus) && <button type="button" onClick={() => openEdit(active)} className="rounded-lg bg-brand px-4 py-1.5 text-xs text-white">Edit</button>}
           </div>
         </Modal>
       )}
@@ -707,10 +728,12 @@ export default function TeacherDashboard() {
               <label className="mb-1 block font-medium text-navy">Full Name *</label>
               <input className={field + " w-full"} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
             </div>
-            <div>
-              <label className="mb-1 block font-medium text-navy">Employee ID</label>
-              <input className={field + " w-full"} placeholder="T-001" value={form.empId} onChange={(e) => setForm({ ...form, empId: e.target.value })} />
-            </div>
+                       {!editingStaff && (
+              <div>
+                <label className="mb-1 block font-medium text-navy">Employee ID</label>
+                <input className={field + " w-full"} placeholder="T-001" value={form.empId} onChange={(e) => setForm({ ...form, empId: e.target.value })} />
+              </div>
+            )}
             <div>
               <label className="mb-1 block font-medium text-navy">Gender</label>
               <select className={field + " w-full"} value={form.gender} onChange={(e) => setForm({ ...form, gender: e.target.value })}>
@@ -722,10 +745,12 @@ export default function TeacherDashboard() {
               <label className="mb-1 block font-medium text-navy">Designation</label>
               <input className={field + " w-full"} placeholder="Math Teacher" value={form.designation} onChange={(e) => setForm({ ...form, designation: e.target.value })} />
             </div>
-            <div>
-              <label className="mb-1 block font-medium text-navy">Subject</label>
-              <input className={field + " w-full"} placeholder="Mathematics" value={form.subject} onChange={(e) => setForm({ ...form, subject: e.target.value })} />
-            </div>
+                        {!editingStaff && (
+              <div>
+                <label className="mb-1 block font-medium text-navy">Subject</label>
+                <input className={field + " w-full"} placeholder="Mathematics" value={form.subject} onChange={(e) => setForm({ ...form, subject: e.target.value })} />
+              </div>
+            )}
             <div>
               <label className="mb-1 block font-medium text-navy">Status</label>
               <select className={field + " w-full"} value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value })}>

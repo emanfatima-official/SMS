@@ -1,0 +1,258 @@
+"use client";
+import { CSSProperties, ReactNode, useEffect, useState } from "react";
+import { supabase } from "@/components/supabaseClient";
+import { SchoolInfo, useSchoolInfo } from "@/components/useSchoolInfo";
+import { voucherDate, shortSession } from "@/components/feeVoucherData";
+
+// The contact numbers printed on every voucher. Change them here, in this one place.
+export const CAMPUS_CONTACTS = [
+  { name: "Bader Colony", phone: "0300-8465065", method: "Raast ID", person: "Abdullah Khush Bakhat" },
+  { name: "Mega Road", phone: "0300-8465065", method: "Raast ID", person: "Abdullah Khush Bakhat" },
+  { name: "Abbas Park", phone: "0301-4295656", method: "JazzCash", person: "Ali Baidar Bakht" },
+];
+const LOGO = "/images/logo.png";
+
+// Everything on the voucher comes from this data. Nothing is typed in by hand.
+export interface VoucherData {
+  no: string; // Voucher No (from the database counter)
+  registrationno: string; // registration_number: the student's id in the database
+  campus?: string; // the campus of the student, printed under the school name
+  rollNo?: string; // no longer printed on the voucher (kept optional so old callers still work)
+  studentName: string;
+  fatherName: string;
+  className: string;
+  section?: string;
+  dueDate: string; // YYYY-MM-DD
+  feeMonth: string; // like "Dec-26"
+  feeMonthName: string; // like "December"
+  tuitionFee: number;
+  pendingMonthNames: string[]; // the earlier months that are still unpaid, like ["Jul-26", "Aug-26"]
+  dueAmount: number; // Pending Fee: the amount of those earlier months
+  feeLabel?: string; // the box of this month's fee, default "<Fee Month> Fee"
+  arrears: number; // Arrears/Fine
+  total: number;
+  totalLabel?: string; // default "Total Payable:"
+  otherHeads?: { name: string; amount: number }[]; // Annual Charges, Registration Fee, ...
+  balance?: number; // part payment: what is still pending after this payment
+  special?: { category: string; concession: number } | null;
+  adjustment?: { original: number; payable: number; reasons: string[] };
+  remarks?: string;
+}
+
+const DEFAULT_LABELS = ["Bank Copy", "Student Copy", "School Copy", "Office Copy"];
+
+// ---- Spacing: change these numbers to fit more or fewer vouchers on one A4 page ----
+// A4 portrait, 8mm margin = 281mm of height. 4 vouchers need each one to be under ~66mm.
+// If 4 do not fit: lower CELL_PAD_Y / HEADER_PAD_Y / VOUCHER_GAP. If there is spare room: raise them.
+const CELL_PAD_Y = 3; // up/down padding of every table cell (px)
+const HEADER_PAD_Y = 5; // up/down padding of the blue header (px)
+const VOUCHER_GAP = 10; // space between two vouchers (px)
+const DEFAULT_NOTE = "Dear Parents, kindly pay the school fee by the due date to avoid late payment charges.";
+
+const NAVY = "#123c73";
+const LINE = "1px solid #c3d1e6";
+const labelStyle: CSSProperties = { border: LINE, background: "#eef3fa", color: NAVY, padding: `${CELL_PAD_Y}px 7px`, fontSize: 10.5, fontWeight: 600, textAlign: "left", lineHeight: 1.15 };
+const valueStyle: CSSProperties = { border: LINE, background: "#fff", color: "#0f172a", padding: `${CELL_PAD_Y}px 8px`, fontSize: 12, fontWeight: 500, textAlign: "center", lineHeight: 1.2 };
+const fullRow: CSSProperties = { border: LINE, background: "#fff", padding: "3px 8px", textAlign: "center", lineHeight: 1.2 };
+
+const num = (n: number) => Math.round(Number(n) || 0).toLocaleString("en-US");
+
+function L({ children, span, style }: { children: ReactNode; span?: number; style?: CSSProperties }) {
+  return <td colSpan={span} style={{ ...labelStyle, ...style }}>{children}</td>;
+}
+function V({ children, span, style }: { children: ReactNode; span?: number; style?: CSSProperties }) {
+  return <td colSpan={span} style={{ ...valueStyle, ...style }}>{children}</td>;
+}
+function Pair({ name, amount }: { name: string; amount: number }) {
+  return (
+    <>
+      <L>{name}:</L>
+      <V>{num(amount)}</V>
+    </>
+  );
+}
+
+// the current session (like 2026-2027), chosen by the owner in Settings > Academic Year
+export function useCurrentSession(): string {
+  const [name, setName] = useState("");
+  useEffect(() => {
+    supabase
+      .from("academic_years")
+      .select("name")
+      .eq("is_current", true)
+      .maybeSingle()
+      .then(({ data }) => setName(data?.name || ""));
+  }, []);
+  return name;
+}
+
+// ONE voucher. It needs no database call of its own, so a page that prints many vouchers
+// can load the school information and the session once and pass them in.
+export function VoucherCard({
+  data,
+  school,
+  session,
+  label,
+  note = DEFAULT_NOTE,
+}: {
+  data: VoucherData;
+  school: SchoolInfo;
+  session: string;
+  label?: string;
+  note?: string;
+}) {
+  const sec = shortSession(session);
+  const heads = (data.otherHeads || []).filter((h) => Number(h.amount) > 0);
+  const headRows: { name: string; amount: number }[][] = [];
+  for (let i = 0; i < heads.length; i += 3) headRows.push(heads.slice(i, i + 3));
+  const remarks = String(data.remarks ?? "").trim();
+
+  return (
+    <div style={{ breakInside: "avoid", border: `1.5px solid ${NAVY}`, borderRadius: 6, overflow: "hidden", background: "#fff", WebkitPrintColorAdjust: "exact", printColorAdjust: "exact" } as CSSProperties}>
+      {/* logo, school name, voucher title */}
+      <div style={{ display: "flex", alignItems: "center", gap: 10, background: NAVY, color: "#fff", padding: `${HEADER_PAD_Y}px 12px` }}>
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img src={LOGO} alt="School logo" style={{ width: 34, height: 34, flexShrink: 0, objectFit: "contain", background: "#fff", borderRadius: "50%", padding: 2 }} />
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ fontSize: 16, fontWeight: 700, lineHeight: 1.15 }}>{school.school_name}</div>
+          {data.campus && <div style={{ fontSize: 11.5, fontWeight: 600, marginTop: 1 }}>{data.campus}</div>}
+          {school.tagline && <div style={{ fontSize: 10, opacity: 0.85, marginTop: 1 }}>{school.tagline}</div>}
+        </div>
+        <div style={{ flexShrink: 0, textAlign: "right" }}>
+          <div style={{ fontSize: 13, fontWeight: 700, letterSpacing: 0.6 }}>STUDENT FEE VOUCHER</div>
+          <div style={{ fontSize: 10, opacity: 0.9, marginTop: 1 }}>{[sec && `Session ${sec}`, label].filter(Boolean).join("  |  ")}</div>
+        </div>
+      </div>
+
+      {/* the contact number of each campus */}
+      <div style={{ display: "grid", gridTemplateColumns: `repeat(${CAMPUS_CONTACTS.length}, 1fr)`, background: "#eef3fa", borderBottom: LINE, color: NAVY, fontSize: 10 }}>
+        {CAMPUS_CONTACTS.map((c, i) => (
+          <div key={c.name} style={{ padding: "2px 6px", textAlign: "center", borderLeft: i ? LINE : "none", lineHeight: 1.25 }}>
+            <div><b>{c.name}:</b> {c.phone}</div>
+            <div style={{ fontSize: 9, opacity: 0.85 }}>{[c.method, c.person].filter(Boolean).join(" - ")}</div>
+          </div>
+        ))}
+      </div>
+
+      <table style={{ width: "100%", borderCollapse: "collapse", tableLayout: "fixed" }}>
+        <colgroup>
+          <col style={{ width: "15%" }} />
+          <col style={{ width: "18%" }} />
+          <col style={{ width: "15%" }} />
+          <col style={{ width: "21%" }} />
+          <col style={{ width: "14%" }} />
+          <col style={{ width: "17%" }} />
+        </colgroup>
+        <tbody>
+          <tr>
+            <L>Voucher No:</L>
+            <V>{data.no}</V>
+            <L>Fee Month:</L>
+            <V>{data.feeMonth}</V>
+            <L>Due Date:</L>
+            <V>{voucherDate(data.dueDate)}</V>
+          </tr>
+          <tr>
+            <L>Student Name:</L>
+            <V span={3}>{data.studentName}</V>
+            <L>Class / Sec:</L>
+            <V>{[data.className, data.section].filter(Boolean).join(" / ") || "-"}</V>
+          </tr>
+          <tr>
+            <L>Father&apos;s Name:</L>
+            <V span={3} style={{ textAlign: "left" }}>{data.fatherName || "-"}</V>
+            <L>Registration No:</L>
+            <V style={{ fontSize: 10.5, wordBreak: "break-all" }}>{data.registrationno || "-"}</V>
+          </tr>
+          <tr>
+            <L>{data.feeLabel || `${data.feeMonth} Fee`}:</L>
+            <V>{num(data.tuitionFee)}</V>
+            <L>Pending Fee:</L>
+            <V>{num(data.dueAmount)}</V>
+            <L>Arrears/Fine:</L>
+            <V>{num(data.arrears)}</V>
+          </tr>
+          {headRows.map((chunk, i) => (
+            <tr key={i}>
+              {chunk.map((h, j) => (
+                <Pair key={h.name + j} name={h.name} amount={h.amount} />
+              ))}
+              {chunk.length < 3 && <td colSpan={(3 - chunk.length) * 2} style={{ border: LINE, background: "#fff" }} />}
+            </tr>
+          ))}
+          <tr>
+            <L>Pending Months:</L>
+            <V span={3} style={{ textAlign: "left" }}>{data.pendingMonthNames.length ? data.pendingMonthNames.join(", ") : "None"}</V>
+            <L>{data.totalLabel || "Total Payable:"}</L>
+            <V style={{ fontSize: 16, fontWeight: 700, color: NAVY, background: "#eef3fa" }}>Rs. {num(data.total)}</V>
+          </tr>
+          {data.balance ? (
+            <tr>
+              <L span={5} style={{ textAlign: "right", background: "#fef3c7", color: "#92400e" }}>Remaining Balance:</L>
+              <V style={{ background: "#fef3c7", color: "#92400e", fontWeight: 700 }}>{num(data.balance)}</V>
+            </tr>
+          ) : null}
+          {data.special && (
+            <tr>
+              <td colSpan={6} style={{ ...fullRow, background: "#ecfdf5", color: "#047857", fontSize: 10.5, fontWeight: 600 }}>
+                Special Category Student ({data.special.category}) - Concession Rs {num(data.special.concession)}. The concession is already adjusted in the fees above.
+              </td>
+            </tr>
+          )}
+          {data.adjustment && (
+            <tr>
+              <td colSpan={6} style={{ ...fullRow, color: "#334155", fontSize: 10 }}>
+                Student&apos;s fee: Rs {num(data.adjustment.original)} | {data.adjustment.payable < data.adjustment.original ? "Reduced" : "Increased"} by Rs {num(Math.abs(data.adjustment.original - data.adjustment.payable))} | Payable amount: Rs {num(data.adjustment.payable)} | Reason: {data.adjustment.reasons.join("; ")}
+              </td>
+            </tr>
+          )}
+          {remarks && (
+            <tr>
+              <td colSpan={6} style={{ ...fullRow, textAlign: "left", color: "#0f172a", fontSize: 11, whiteSpace: "pre-line" }}>
+                <b>Remarks:</b> {remarks}
+              </td>
+            </tr>
+          )}
+          <tr>
+            <td colSpan={6} style={{ ...fullRow, color: "#475569", fontSize: 10.5, fontStyle: "italic", padding: "4px 8px" }}>{note}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+// The copies of one student's voucher, one below the other (A4 portrait).
+export default function FeeVoucher({
+  data,
+  copies = 4,
+  labels = DEFAULT_LABELS,
+  note,
+}: {
+  data: VoucherData;
+  copies?: number;
+  labels?: string[];
+  note?: string;
+}) {
+  const school = useSchoolInfo();
+  const session = useCurrentSession();
+  const shown = labels.slice(0, copies);
+  return (
+    <>
+      <style>{`
+        @page { size: A4 portrait; margin: 8mm; }
+        @media print {
+          body * { visibility: hidden !important; }
+          #challan-print, #challan-print * { visibility: visible !important; }
+          #challan-print { position: absolute; left: 0; top: 0; width: 100%; }
+          * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+        }
+      `}</style>
+      <div id="challan-print" style={{ display: "grid", gap: VOUCHER_GAP }}>
+        {shown.map((l) => (
+          <VoucherCard key={l} data={data} school={school} session={session} label={l} note={note} />
+        ))}
+      </div>
+    </>
+  );
+}

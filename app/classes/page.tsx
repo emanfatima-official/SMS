@@ -457,59 +457,37 @@ export default function Classes() {
     : "conic-gradient(#e2e8f0 0 100%)";
 
   return (
-    <main className="flex flex-col gap-4 p-4">
-      {/* Top bar */}
-      <header className="flex h-12 items-center gap-4">
-        <div className={field + " flex max-w-xl flex-1 items-center gap-2 bg-sky-50 py-3"}>
-          <Search className="size-4 text-brand" />
-          <input className="w-full bg-transparent outline-none" placeholder="Search classes by name, grade, section..." value={search} onChange={(e) => setSearch(e.target.value)} />
-        </div>
-        <div className="ml-auto flex items-center gap-5">
-          <Link href="/admissions" className="relative" aria-label="Pending admissions">
-            <Bell className="size-5 text-navy" />
-            {pendingApps > 0 && (
-              <span className="absolute -right-2 -top-2 grid size-4 place-items-center rounded-full bg-red-500 text-[0.55rem] text-white">{pendingApps}</span>
-            )}
-          </Link>
-          <div className="flex items-center gap-2">
-            <div className="grid size-10 place-items-center rounded-full bg-navy text-white">{(profile?.fullName || "A").trim()[0]?.toUpperCase()}</div>
-            <div className="leading-tight">
-              <b className="text-sm text-navy">{profile?.fullName || "Admin"}</b>
-              <small className="block text-xs text-muted">{isAdmin ? "Administrator" : "Campus Staff"}</small>
-            </div>
-          </div>
-        </div>
-      </header>
-
+        <main className="flex flex-col gap-4 px-4 pb-4 pt-2">
+      
       {/* Title row */}
       <section className="flex items-start justify-between gap-3">
         <div>
           <h1 className="flex items-center gap-3 text-3xl font-bold text-navy"><GraduationCap className="size-9" /> Classes</h1>
-          <p className="mt-1 text-sm text-muted">Manage and view all classes across branches and campuses.</p>
+          <p className="mt-1 text-sm text-slate-700">Manage and view all classes across branches and campuses.</p>
         </div>
         <div className="flex flex-col items-end gap-2">
-          <div className="flex items-center gap-4 text-xs text-muted">
-            <span className="flex items-center gap-1.5">
-              <Calendar className="size-4 text-brand" />
-              {now ? now.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" }) : ""}
-            </span>
-            <span className="flex items-center gap-1.5">
-              <Clock className="size-4 text-brand" />
-              {now ? now.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" }) : ""}
-            </span>
-            <label className="flex items-center gap-1 rounded-lg bg-violet-600 px-3 py-1.5 text-white">
+          <div className="flex items-center gap-4 text-xs text-slate-700">
+           
+            
+            <div className="flex items-center gap-2">
+              <div className="grid size-10 place-items-center rounded-full bg-navy text-white">{(profile?.fullName || "A").trim()[0]?.toUpperCase()}</div>
+              <div className="leading-tight">
+                <b className="text-sm text-navy">{profile?.fullName || "Admin"}</b>
+                <small className="block text-xs text-slate-700">{isAdmin ? "Administrator" : "Campus Staff"}</small>
+              </div>
+            </div>
+          </div>
+          <div className="flex gap-2">
+            <button type="button" className={btn} onClick={() => setModal("upload")}>Bulk Upload</button>
+            <button type="button" className={btn} onClick={() => setModal("promote")}>Bulk Promotion</button>
+            <button type="button" className={btn} onClick={exportClasses}>Export</button>
+                        <label className="flex items-center gap-1 rounded-lg bg-violet-600 px-3 py-1.5 text-white">
               <Building2 className="size-4" />
               <select className="bg-transparent text-xs font-medium outline-none" value={campusFilter} onChange={(e) => setCampusSel(e.target.value)}>
                 <option value="" className="text-black">All Campuses</option>
                 {campusList.map((c) => <option key={c.name} value={c.name} className="text-black">{c.name}</option>)}
               </select>
             </label>
-          </div>
-          <div className="flex gap-2">
-            <button type="button" className={btn} onClick={() => setModal("upload")}>Bulk Upload</button>
-            <button type="button" className={btn} onClick={() => setModal("promote")}>Bulk Promotion</button>
-            <button type="button" className={btn} onClick={exportClasses}>Export</button>
-            <button type="button" className={btn} onClick={() => setModal("cards")}>ID Cards</button>
           </div>
         </div>
       </section>
@@ -522,14 +500,14 @@ export default function Classes() {
       )}
 
       {/* Stats */}
-      <section className="grid grid-cols-4 gap-4">
+            <section className="grid grid-cols-4 items-stretch gap-4">
         {stats.map((s) => (
-          <div key={s.title} className={"flex items-center gap-4 rounded-xl border px-5 py-4 shadow-sm " + s.box}>
+          <div key={s.title} className="flex h-28 items-center gap-4 rounded-xl border border-slate-100 bg-white px-5 py-4 shadow-sm">
             <div className={"grid size-14 shrink-0 place-items-center rounded-full " + s.circle}><s.icon className="size-6" /></div>
-            <div className="leading-tight">
-              <h4 className="text-sm font-semibold text-navy">{s.title}</h4>
-              <div className="text-3xl font-bold text-navy">{s.value}</div>
-              <div className={"mt-0.5 flex items-center gap-1 text-[0.65rem] " + s.subColor}><s.icon className="size-3" /> {s.sub}</div>
+            <div className="min-w-0 flex-1 leading-tight">
+              <h4 className="truncate text-base font-semibold text-navy">{s.title}</h4>
+              <div className="text-4xl font-bold leading-none text-navy">{s.value}</div>
+              <div className={"mt-1 flex items-center gap-1 truncate text-sm " + s.subColor}><s.icon className="size-3 shrink-0" /> <span className="truncate">{s.sub}</span></div>
             </div>
           </div>
         ))}
@@ -559,9 +537,9 @@ export default function Classes() {
               </tr>
             </thead>
             <tbody>
-              {pageRows.length === 0 && <tr><td colSpan={9} className="p-4 text-center text-muted">No classes found.</td></tr>}
+              {pageRows.length === 0 && <tr><td colSpan={9} className="p-4 text-center text-slate-700">No classes found.</td></tr>}
               {pageRows.map((c, i) => (
-                <tr key={c.id} className="border-b border-slate-100 text-muted">
+                <tr key={c.id} className="border-b border-slate-100 text-slate-700">
                   <td className="px-3 py-3.5">{(currentPage - 1) * PAGE_SIZE + i + 1}</td>
                   <td className="px-3 py-3.5">
                     <div className="flex items-center gap-2">
@@ -599,7 +577,7 @@ export default function Classes() {
             </tbody>
           </table>
 
-          <div className="mt-4 flex items-center justify-between text-xs text-muted">
+          <div className="mt-4 flex items-center justify-between text-xs text-slate-700">
             <span>Showing {from}-{to} of {filteredClasses.length} classes</span>
             <div className="flex items-center gap-2">
               <button type="button" disabled={currentPage === 1} onClick={() => setPage(currentPage - 1)} className="grid size-8 place-items-center rounded-md border border-slate-200 disabled:opacity-40"><ChevronLeft className="size-4" /></button>
@@ -631,28 +609,28 @@ export default function Classes() {
             <h3 className="mb-3 flex items-center gap-2 text-base font-semibold text-navy"><Filter className="size-5 text-brand" /> Filter Classes</h3>
             <div className="flex flex-col gap-3">
               <div>
-                <label className="mb-1 block text-xs text-muted">Grade</label>
+                <label className="mb-1 block text-xs text-slate-700">Grade</label>
                 <select className={field + " w-full"} value={dGrade} onChange={(e) => setDGrade(e.target.value)}>
                   <option value="">All Grades</option>
                   {uniqueGrades.map((g) => <option key={g} value={g}>{g}</option>)}
                 </select>
               </div>
               <div>
-                <label className="mb-1 block text-xs text-muted">Section</label>
+                <label className="mb-1 block text-xs text-slate-700">Section</label>
                 <select className={field + " w-full"} value={dSection} onChange={(e) => setDSection(e.target.value)}>
                   <option value="">All Sections</option>
                   {uniqueSections.map((s) => <option key={s} value={s}>{s}</option>)}
                 </select>
               </div>
               <div>
-                <label className="mb-1 block text-xs text-muted">Teacher</label>
+                <label className="mb-1 block text-xs text-slate-700">Teacher</label>
                 <select className={field + " w-full"} value={dTeacher} onChange={(e) => setDTeacher(e.target.value)}>
                   <option value="">All Teachers</option>
                   {uniqueTeachers.map((t) => <option key={t} value={t}>{t}</option>)}
                 </select>
               </div>
               <div>
-                <label className="mb-1 block text-xs text-muted">Status</label>
+                <label className="mb-1 block text-xs text-slate-700">Status</label>
                 <select className={field + " w-full"} value={dStatus} onChange={(e) => setDStatus(e.target.value)}>
                   <option value="">All Status</option>
                   <option value="Active">Active</option>
@@ -670,14 +648,14 @@ export default function Classes() {
             <h3 className="mb-3 flex items-center gap-2 text-base font-semibold text-navy"><BarChart3 className="size-5 text-brand" /> Class Overview</h3>
             <div className="flex items-center justify-around">
               <div className="grid size-24 place-items-center rounded-full" style={{ background: donutStyle }}>
-                <span className="grid size-16 place-content-center rounded-full bg-white text-center text-[0.55rem] text-muted">
+                <span className="grid size-16 place-content-center rounded-full bg-white text-center text-[0.55rem] text-slate-700">
                   Total Classes<b className="text-base text-navy">{scoped.length}</b>
                 </span>
               </div>
               <ul className="space-y-1.5 text-[0.65rem]">
-                {gradeOverview.length === 0 && <li className="text-muted">No data.</li>}
+                {gradeOverview.length === 0 && <li className="text-slate-700">No data.</li>}
                 {gradeOverview.map((g) => (
-                  <li key={g.name} className="flex items-center gap-2 text-muted">
+                  <li key={g.name} className="flex items-center gap-2 text-slate-700">
                     <i className="inline-block size-2.5 rounded-full" style={{ background: g.color }} />
                     {g.name} <b className="ml-auto pl-3 text-navy">{g.count}</b>
                   </li>
@@ -690,7 +668,7 @@ export default function Classes() {
 
       {modal === "upload" && (
         <Modal title="Bulk Upload Classes" onClose={() => setModal(null)}>
-          <p className="mb-3 text-xs text-muted">The CSV file should have these columns: <b>grade</b>, <b>section</b> (required), <b>teacher</b>, <b>academic_year</b> (optional). Classes that already exist are skipped. The classes are added to <b>{targetCampus || "the campus you select at the top"}</b>.</p>
+          <p className="mb-3 text-xs text-slate-700">The CSV file should have these columns: <b>grade</b>, <b>section</b> (required), <b>teacher</b>, <b>academic_year</b> (optional). Classes that already exist are skipped. The classes are added to <b>{targetCampus || "the campus you select at the top"}</b>.</p>
           <button type="button" onClick={downloadTemplate} className={btn + " mb-3"}>Download template</button>
           <label className="flex cursor-pointer items-center justify-center rounded-lg bg-brand py-2.5 text-xs font-medium text-white">
             {busy ? "Uploading..." : "Choose CSV file"}
@@ -703,14 +681,14 @@ export default function Classes() {
         <Modal title="Bulk Promotion" onClose={() => setModal(null)}>
           <div className="flex flex-col gap-3 text-xs">
             <div>
-              <label className="mb-1 block text-muted">From class</label>
+              <label className="mb-1 block text-slate-700">From class</label>
               <select className={field + " w-full"} value={fromGrade} onChange={(e) => { setFromGrade(e.target.value); setToGrade(""); }}>
                 <option value="">Select class</option>
                 {GRADES.map((g) => <option key={g} value={g}>{g}</option>)}
               </select>
             </div>
             <div>
-              <label className="mb-1 block text-muted">To class</label>
+              <label className="mb-1 block text-slate-700">To class</label>
               <select className={field + " w-full"} value={toGrade} onChange={(e) => setToGrade(e.target.value)} disabled={!fromGrade}>
                 <option value="">Select class</option>
                 {nextGrades.map((g) => <option key={g} value={g}>{g}</option>)}
@@ -718,13 +696,13 @@ export default function Classes() {
               </select>
             </div>
             <div>
-              <label className="mb-1 block text-muted">Section</label>
+              <label className="mb-1 block text-slate-700">Section</label>
               <select className={field + " w-full"} value={promoSection} onChange={(e) => setPromoSection(e.target.value)}>
                 <option value="">All sections</option>
                 {uniqueSections.map((s) => <option key={s} value={s}>{s}</option>)}
               </select>
             </div>
-            <p className="text-muted">Only <b>Active</b> students are promoted{targetCampus ? ` in ${targetCampus}` : ""}. The section stays the same.</p>
+            <p className="text-slate-700">Only <b>Active</b> students are promoted{targetCampus ? ` in ${targetCampus}` : ""}. The section stays the same.</p>
             <button type="button" onClick={runPromotion} disabled={busy} className="rounded-lg bg-brand py-2.5 font-medium text-white disabled:opacity-60">{busy ? "Promoting..." : "Promote Students"}</button>
           </div>
         </Modal>
@@ -734,14 +712,14 @@ export default function Classes() {
         <Modal title="Student ID Cards" onClose={() => setModal(null)}>
           <div className="flex flex-col gap-3 text-xs">
             <div>
-              <label className="mb-1 block text-muted">Class</label>
+              <label className="mb-1 block text-slate-700">Class</label>
               <select className={field + " w-full"} value={cardGrade} onChange={(e) => setCardGrade(e.target.value)}>
                 <option value="">Select class</option>
                 {GRADES.map((g) => <option key={g} value={g}>{g}</option>)}
               </select>
             </div>
             <div>
-              <label className="mb-1 block text-muted">Section</label>
+              <label className="mb-1 block text-slate-700">Section</label>
               <select className={field + " w-full"} value={cardSection} onChange={(e) => setCardSection(e.target.value)}>
                 <option value="">All sections</option>
                 {uniqueSections.map((s) => <option key={s} value={s}>{s}</option>)}
@@ -755,24 +733,24 @@ export default function Classes() {
       {modal === "sections" && (
         <Modal title="Manage Sections" onClose={() => setModal(null)}>
           <div className="flex flex-col gap-3 text-xs">
-            <p className="text-muted">Add a new section (for example A, B or C) to a grade. It is created as a new class in <b>{targetCampus || "the campus you select at the top"}</b>.</p>
+            <p className="text-slate-700">Add a new section (for example A, B or C) to a grade. It is created as a new class in <b>{targetCampus || "the campus you select at the top"}</b>.</p>
             <div>
-              <label className="mb-1 block text-muted">Grade</label>
+              <label className="mb-1 block text-slate-700">Grade</label>
               <select className={field + " w-full"} value={secGrade} onChange={(e) => setSecGrade(e.target.value)}>
                 <option value="">Select grade</option>
                 {GRADES.map((g) => <option key={g} value={g}>{g}</option>)}
               </select>
             </div>
             <div>
-              <label className="mb-1 block text-muted">Section</label>
+              <label className="mb-1 block text-slate-700">Section</label>
               <input className={field + " w-full"} placeholder="e.g. C" maxLength={3} value={secLetter} onChange={(e) => setSecLetter(e.target.value)} />
             </div>
             <div>
-              <label className="mb-1 block text-muted">Teacher (optional)</label>
+              <label className="mb-1 block text-slate-700">Teacher (optional)</label>
               <input className={field + " w-full"} list="teacher-suggestions" placeholder="Enter teacher name" value={secTeacher} onChange={(e) => setSecTeacher(e.target.value)} />
             </div>
             {secGrade && (
-              <p className="rounded-lg bg-blue-50 px-3 py-2 text-muted">
+              <p className="rounded-lg bg-blue-50 px-3 py-2 text-slate-700">
                 Existing sections of {secGrade}:{" "}
                 <b className="text-navy">
                   {classes.filter((c) => norm(c.campus) === norm(targetCampus) && norm(normGrade(c.grade)) === norm(secGrade)).map((c) => c.section).sort().join(", ") || "none yet"}
@@ -788,7 +766,7 @@ export default function Classes() {
         <Modal title="Assign Teacher" onClose={() => setModal(null)}>
           <div className="flex flex-col gap-3 text-xs">
             <div>
-              <label className="mb-1 block text-muted">Class</label>
+              <label className="mb-1 block text-slate-700">Class</label>
               <select className={field + " w-full"} value={assignId} onChange={(e) => pickAssignClass(e.target.value)}>
                 <option value="">Select class</option>
                 {assignOptions.map((c) => <option key={c.id} value={c.id}>{c.name} - {c.campus}{c.teacher ? ` (current: ${c.teacher})` : ""}</option>)}

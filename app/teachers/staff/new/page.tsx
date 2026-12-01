@@ -1,7 +1,7 @@
 "use client";
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
-import { useState, ReactNode } from "react";
+import { useState, useEffect, ReactNode } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import { campuses } from "@/components/campusData";
 import { supabase } from "@/components/supabaseClient";
+import { useProfile } from "@/components/profileContext";
 
 const BUCKET = "staff-files";
 const card = "rounded-xl bg-white shadow-sm";
@@ -49,8 +50,8 @@ const emptyForm = {
 };
 
 const DOCS = [
-  { key: "cnic", title: "CNIC Copy", note: "Front & back • PDF, JPG", required: true, exts: ["pdf", "jpg", "jpeg"] },
-  { key: "police", title: "Police Verification", note: "Character certificate • PDF, JPG", required: true, exts: ["pdf", "jpg", "jpeg"] },
+  { key: "cnic", title: "CNIC Copy", note: "Front & back • PDF, JPG", required: false, exts: ["pdf", "jpg", "jpeg"] },
+  { key: "police", title: "Police Verification", note: "Character certificate • PDF, JPG", required: false, exts: ["pdf", "jpg", "jpeg"] },
   { key: "appointment", title: "Appointment Letter", note: "Signed joining letter • PDF", required: false, exts: ["pdf"] },
 ] as const;
 
@@ -103,6 +104,7 @@ function Prefixed({ icon, error, children }: { icon: ReactNode; error?: string; 
 
 export default function AddSupportingStaff() {
   const router = useRouter();
+    const { isAdmin, campus: myCampus } = useProfile();
   const [form, setForm] = useState(emptyForm);
   const [photo, setPhoto] = useState<File | null>(null);
   const [photoUrl, setPhotoUrl] = useState("");
@@ -110,6 +112,10 @@ export default function AddSupportingStaff() {
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
 
+    // campus user ke liye campus khud set ho jaye
+  useEffect(() => {
+    if (!isAdmin && myCampus) setForm((f) => ({ ...f, campus: myCampus }));
+  }, [isAdmin, myCampus]);
   function set(key: keyof typeof emptyForm, value: string) {
     setForm((f) => ({ ...f, [key]: value }));
     setErrors((e) => ({ ...e, [key]: "" }));
@@ -139,30 +145,26 @@ export default function AddSupportingStaff() {
 
   function resetAll() {
     if (photoUrl) URL.revokeObjectURL(photoUrl);
-    setForm(emptyForm);
+    setForm({ ...emptyForm, campus: !isAdmin && myCampus ? myCampus : "" });
     setPhoto(null);
     setPhotoUrl("");
     setDocs({ cnic: null, police: null, appointment: null });
     setErrors({});
   }
 
-  function validate() {
+   function validate() {
     const e: Record<string, string> = {};
+    // sirf zaroori cheezein
     if (!form.name.trim()) e.name = "Full name is required.";
-    if (!form.father.trim()) e.father = "Father / husband name is required.";
     if (!form.gender) e.gender = "Select gender.";
-    if (!/^\d{5}-\d{7}-\d$/.test(form.cnic)) e.cnic = "Enter CNIC as 00000-0000000-0.";
-if (!/^\d{4}-\d{7}$/.test(form.phone)) e.phone = "Enter phone as 0000-0000000.";
+    if (!/^\d{4}-\d{7}$/.test(form.phone)) e.phone = "Enter phone as 0000-0000000.";
     if (!form.designation) e.designation = "Select a role.";
-    if (!form.joined) e.joined = "Joining date is required.";
-    if (!form.employment) e.employment = "Select employment type.";
     if (!form.salary || Number(form.salary) <= 0) e.salary = "Enter a valid monthly salary.";
     if (!form.campus) e.campus = "Select a campus.";
-    if (!form.address.trim()) e.address = "Address is required.";
-  if (!/^\d{4}-\d{7}$/.test(form.emergency)) e.emergency = "Enter emergency number as 0000-0000000.";
-    if (!docs.cnic) e.cnic_doc = "CNIC copy is required.";
-    if (!docs.police) e.police_doc = "Police verification is required.";
-    setErrors((old) => ({ ...old, ...e }));
+    // optional, lekin likha ho to format theek hona chahiye
+    if (form.cnic && !/^\d{5}-\d{7}-\d$/.test(form.cnic)) e.cnic = "Enter CNIC as 00000-0000000-0.";
+    if (form.emergency && !/^\d{4}-\d{7}$/.test(form.emergency)) e.emergency = "Enter emergency number as 0000-0000000.";
+    setErrors((old) => ({ ...old, cnic_doc: "", police_doc: "", ...e }));
     return Object.keys(e).length === 0;
   }
 
@@ -186,15 +188,15 @@ if (!/^\d{4}-\d{7}$/.test(form.phone)) e.phone = "Enter phone as 0000-0000000.";
         name: form.name.trim(),
         father_name: form.father.trim(),
         gender: form.gender,
-        cnic: form.cnic,
+               cnic: form.cnic || null,
         phone: form.phone.trim(),
         designation: form.designation,
-        joining_date: form.joined,
+               joining_date: form.joined || null,
         employment_type: form.employment,
         salary: Number(form.salary),
         address: form.address.trim(),
         emergency_contact: form.emergency.trim(),
-        campus: form.campus,
+                campus: isAdmin ? form.campus : myCampus,
         status: "Active",
         photo_path: photoPath,
         cnic_copy_path: cnicPath,
@@ -326,10 +328,16 @@ if (!/^\d{4}-\d{7}$/.test(form.phone)) e.phone = "Enter phone as 0000-0000000.";
               <div>
                 <Label text="Campus" required />
                 <Prefixed icon={<Building2 className="size-4" />} error={errors.campus}>
-                  <select className={inputCls} value={form.campus} onChange={(e) => set("campus", e.target.value)}>
-                    <option value="">Select campus</option>
-                    {campuses.map((c) => <option key={c.name} value={c.name}>{c.name}</option>)}
-                  </select>
+                                    {isAdmin ? (
+                    <select className={inputCls} value={form.campus} onChange={(e) => set("campus", e.target.value)}>
+                      <option value="">Select campus</option>
+                      {campuses.filter((c) => !/^\s*all\b/i.test(c.name)).map((c) => <option key={c.name} value={c.name}>{c.name}</option>)}
+                    </select>
+                  ) : (
+                    <select className={inputCls + " cursor-not-allowed bg-slate-100"} value={myCampus} disabled>
+                      <option value={myCampus}>{myCampus}</option>
+                    </select>
+                  )}
                 </Prefixed>
               </div>
             </div>

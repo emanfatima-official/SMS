@@ -9,8 +9,13 @@ import { supabase } from "@/components/supabaseClient";
 import html2canvas from "html2canvas-pro";
 import { jsPDF } from "jspdf";
 
-
 const TABLE = "exam_results";
+const LOGO = "/images/logo.png"; // public/images/logo.png (extension apni file ke mutabiq)
+
+// Card ke text: yahan se badal sakte hain
+const SCHOOL_NAME = "MUSLIM MODEL HIGH SCHOOL PATTOKI";
+const PASS_PERCENT = 40; // is se kam percentage par Fail
+
 const card = "rounded-xl bg-white shadow-sm";
 const field = "w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm outline-none focus:border-blue-500";
 const campusList = campuses.filter((c) => c.name !== "All Campuses");
@@ -44,7 +49,11 @@ const className = (v: unknown) => {
   if (!s) return "-";
   return /^\d+$/.test(s) ? "Class " + s : s;
 };
-const gradeOf = (p: number) => (p >= 85 ? "A" : p >= 80 ? "A-" : p >= 70 ? "B+" : p >= 60 ? "B" : p >= 55 ? "C+" : p >= 50 ? "C" : p >= 40 ? "D" : "F");
+// "Grade 8" / "Class 8" -> "8", "P.G" -> "P.G"
+const classShort = (v: unknown) => String(v ?? "").trim().replace(/^(grade|class)\s*/i, "") || "-";
+
+// Grade scale: sirf yahan badlein
+const gradeOf = (p: number) => (p >= 85 ? "A+" : p >= 70 ? "A" : p >= 60 ? "B" : p >= 50 ? "C" : p >= 40 ? "D" : "F");
 
 export default function GenerateResultCard() {
   const [results, setResults] = useState<any[]>([]);
@@ -59,12 +68,18 @@ export default function GenerateResultCard() {
   const [dExam, setDExam] = useState("");
   const [applied, setApplied] = useState<null | { campus: string; cls: string; section: string; subject: string; exam: string }>(null);
   const [selectedKey, setSelectedKey] = useState("");
+  const [showFull, setShowFull] = useState(false);
+  const [fit, setFit] = useState(1);
 
   useEffect(() => {
     (async () => {
-       const [r, s, c] = await Promise.all([supabase.from(TABLE).select("*"), supabase.from("students").select("*"), supabase.from("classes").select("*")]);
-  setClassRows(c.data || []);
-      if (r.error) alert("Results load nahi huay: " + r.error.message);
+      const [r, s, c] = await Promise.all([
+        supabase.from(TABLE).select("*"),
+        supabase.from("students").select("*"),
+        supabase.from("classes").select("*"),
+      ]);
+      setClassRows(c.data || []);
+      if (r.error) alert("Could not load results: " + r.error.message);
       if (s.error) console.log(s.error);
       setResults(r.data || []);
       setStudents(s.data || []);
@@ -72,24 +87,43 @@ export default function GenerateResultCard() {
     })();
   }, []);
 
-  const uniq = (keys: string[]) => Array.from(new Set(results.map((r) => String(get(r, keys)).trim()).filter(Boolean))).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-   const classOptions = Array.from(new Set(classRows.map((r) => String(get(r, ["grade", "class_name", "class", "name", "title"])).replace(/\D/g, "")).filter(Boolean))).sort((a, b) => Number(a) - Number(b));
-  const sectionOptions = Array.from(new Set(classRows.map((r) => String(get(r, ["section", "section_name"]))).filter(Boolean))).sort();
-  const subjectOptions = uniq(K.subject);
-  const examOptions = uniq(K.exam);
+  // har dropdown ki list exam_results ki asal rows se banti hai, aur upar wale filters ke mutabiq badalti hai
+  const gKey = (v: unknown) => String(v ?? "").trim().replace(/^(grade|class)\s*/i, "").toLowerCase();
+  const uniqSorted = (list: string[]) =>
+    Array.from(new Set(list.map((v) => v.trim()).filter(Boolean))).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+
+  const campusFromData = uniqSorted(results.map((r) => String(r.campus ?? "")));
+  const campusOptions = campusFromData.length ? campusFromData : campusList.map((c) => c.name);
+
+  const poolCampus = results.filter((r) => !dCampus || norm(r.campus) === norm(dCampus));
+  const classMap = new Map<string, string>();
+  poolCampus.forEach((r) => {
+    const raw = String(get(r, K.cls)).trim();
+    const k = gKey(raw);
+    if (k && !classMap.has(k)) classMap.set(k, /^\d+$/.test(k) ? "Class " + k : raw.replace(/^(grade|class)\s*/i, ""));
+  });
+  const classOptions = Array.from(classMap.entries()).sort((a, b) => a[0].localeCompare(b[0], undefined, { numeric: true }));
+
+  const poolClass = poolCampus.filter((r) => !dClass || gKey(get(r, K.cls)) === dClass);
+  const sectionOptions = uniqSorted(poolClass.map((r) => String(get(r, K.section))));
+
+  const poolSection = poolClass.filter((r) => !dSection || norm(get(r, K.section)) === norm(dSection));
+  const subjectOptions = uniqSorted(poolSection.map((r) => String(get(r, K.subject))));
+  const examOptions = uniqSorted(poolSection.map((r) => String(get(r, K.exam))));
 
   function fetchResult() {
     setApplied({ campus: dCampus, cls: dClass, section: dSection, subject: dSubject, exam: dExam });
     setSelectedKey("");
+    setShowFull(true);
   }
 
   // ---------- filtered rows grouped by student ----------
   const rows = applied
     ? results.filter(
         (r) =>
-          (!applied.campus || norm(r.campus) === norm(applied.campus)) &&
-           (!applied.cls || String(get(r, K.cls)).replace(/\D/g, "") === applied.cls) &&
-          (!applied.section || norm(get(r, K.section)) === norm(applied.section)) &&
+                    (!applied.campus || !r.campus || norm(r.campus) === norm(applied.campus)) &&
+          (!applied.cls || gKey(get(r, K.cls)) === applied.cls) &&
+                    (!applied.section || !get(r, K.section) || norm(get(r, K.section)) === norm(applied.section)) &&
           (!applied.subject || norm(get(r, K.subject)) === norm(applied.subject)) &&
           (!applied.exam || norm(get(r, K.exam)) === norm(applied.exam))
       )
@@ -103,7 +137,9 @@ export default function GenerateResultCard() {
   const selected = groupList.find((g) => g.key === selectedKey) || groupList[0];
 
   const first = selected?.list[0];
-  const rec = first ? students.find((s) => String(s.id) === String(get(first, K.sid))) || students.find((s) => norm(get(s, K.name)) === norm(get(first, K.name))) : null;
+  const rec = first
+    ? students.find((s) => String(s.id) === String(get(first, K.sid))) || students.find((s) => norm(get(s, K.name)) === norm(get(first, K.name)))
+    : null;
   const either = (keys: string[]) => String(get(first, keys) || get(rec, keys) || "-");
 
   const lines = selected
@@ -119,15 +155,40 @@ export default function GenerateResultCard() {
   const sumTotal = lines.reduce((a, l) => a + l.total, 0);
   const sumGot = lines.reduce((a, l) => a + l.got, 0);
   const overall = sumTotal ? (sumGot / sumTotal) * 100 : 0;
-  const pass = overall >= 40;
+  const pass = overall >= PASS_PERCENT;
+  const overallGrade = gradeOf(overall);
 
   const now = new Date();
   const startYear = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+  const sessionText = String(get(first, ["session"]) || `${startYear} - ${startYear + 1}`);
+  const examText = String(get(first, K.exam) || "").trim();
+  const examTitle = `${examText ? examText.toUpperCase() : "EXAMINATION"} ${sessionText}`;
 
-    async function downloadPdf() {
-    const el = document.getElementById("result-card");
-    if (!el) return alert("Pehle Fetch Result dabayein, phir result card download karein.");
-    const canvas = await html2canvas(el, { scale: 2, backgroundColor: "#ffffff" });
+ useEffect(() => {
+  if (!showFull) return;
+  function calc() {
+    const area = document.getElementById("fit-area");
+    const card = document.getElementById("result-card");
+    if (!area || !card) return;
+    const h = area.clientHeight - 48; // padding ke baad bachi jagah
+    const w = area.clientWidth - 48;
+    setFit(Math.min(1, h / card.offsetHeight, w / card.offsetWidth));
+  }
+  const t = setTimeout(calc, 60);
+  window.addEventListener("resize", calc);
+  return () => {
+    clearTimeout(t);
+    window.removeEventListener("resize", calc);
+  };
+}, [showFull, selectedKey, applied, results, students]);
+ async function downloadPdf() {
+  const el = document.getElementById("result-card");
+  if (!el) return alert("Please click Fetch Result first, then download the result card.");
+  const prev = fit;
+  setFit(1); // PDF ke liye poora size
+  await new Promise((r) => setTimeout(r, 150));
+  try {
+    const canvas = await html2canvas(el, { scale: 2, backgroundColor: "#ffffff", useCORS: true });
     const pdf = new jsPDF("p", "mm", "a4");
     const pageW = pdf.internal.pageSize.getWidth() - 20;
     const pageH = pdf.internal.pageSize.getHeight() - 20;
@@ -139,21 +200,39 @@ export default function GenerateResultCard() {
     }
     pdf.addImage(canvas.toDataURL("image/png"), "PNG", (pdf.internal.pageSize.getWidth() - w) / 2, 10, w, h);
     pdf.save("result-card-" + String(get(first, K.name) || "student").replace(/\s+/g, "-") + ".pdf");
+  } finally {
+    setFit(prev);
   }
+}
+
+  // Result card ke rang
+  const NAVY = "#0b3a7a";
+  const HEAD = "#0a3f82";
+  const LINE = "#cfe3f7";
 
   return (
     <main className="flex flex-col gap-4 p-4">
-      <style>{`@mediay * { visibility: hidden; } #result-card, #result-card * { visibility: visible; } #result-card { position: absolute; left: 0; top: 0; width: 100%; } }`}</style>
+      <style>{`
+@page { size: A4 portrait; margin: 0; }
+@media print {
+  * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  body * { visibility: hidden; }
+    #fit-wrap { transform: none !important; }
+  #result-card, #result-card * { visibility: visible; }
+  #result-overlay { position: absolute !important; inset: 0 !important; overflow: visible !important; background: white !important; }
+  #result-overlay > div, #result-overlay > div > div { overflow: visible !important; padding: 0 !important; }
+  #result-card { position: absolute; left: 0; top: 0; width: 210mm !important; max-width: none !important; height: 297mm !important; aspect-ratio: auto !important; }
+}`}</style>
 
-       <section className="flex items-start justify-between gap-3 print:hidden">
-    <div>
-      <h1 className="text-3xl font-bold text-navy">Generate Result Card</h1>
-      <p className="text-sm text-brand">Create and download student result cards for selected class and section.</p>
-    </div>
-    <Link href="/examinations" className="flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-xs font-medium text-navy hover:bg-slate-50">
-      <ArrowLeft className="size-4" /> Back to Examination
-    </Link>
-  </section>
+      <section className="flex items-start justify-between gap-3 print:hidden">
+        <div>
+          <h1 className="text-3xl font-bold text-navy">Generate Result Card</h1>
+          <p className="text-sm text-brand">Create and download student result cards for selected class and section.</p>
+        </div>
+        <Link href="/examinations" className="flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-xs font-medium text-navy hover:bg-slate-50">
+          <ArrowLeft className="size-4" /> Back to Examination
+        </Link>
+      </section>
 
       <section className="grid grid-cols-[1fr_2.2fr] gap-4">
         {/* Criteria */}
@@ -162,21 +241,21 @@ export default function GenerateResultCard() {
           <div className="flex flex-col gap-3">
             <div>
               <label className="mb-1 block text-sm font-medium text-navy">Campus</label>
-              <select className={field} value={dCampus} onChange={(e) => setDCampus(e.target.value)}>
+                           <select className={field} value={dCampus} onChange={(e) => { setDCampus(e.target.value); setDClass(""); setDSection(""); setDSubject(""); setDExam(""); }}>
                 <option value="">All Campuses</option>
-                {campusList.map((c) => <option key={c.name} value={c.name}>{c.name}</option>)}
+                {campusOptions.map((c) => <option key={c} value={c}>{c}</option>)}
               </select>
             </div>
             <div>
               <label className="mb-1 block text-sm font-medium text-navy">Class</label>
-              <select className={field} value={dClass} onChange={(e) => setDClass(e.target.value)}>
+                            <select className={field} value={dClass} onChange={(e) => { setDClass(e.target.value); setDSection(""); setDSubject(""); setDExam(""); }}>
                 <option value="">All Classes</option>
-                {classOptions.map((c) => <option key={c} value={c}>{className(c)}</option>)}
+                {classOptions.map(([k, label]) => <option key={k} value={k}>{label}</option>)}
               </select>
             </div>
             <div>
               <label className="mb-1 block text-sm font-medium text-navy">Section</label>
-              <select className={field} value={dSection} onChange={(e) => setDSection(e.target.value)}>
+                           <select className={field} value={dSection} onChange={(e) => { setDSection(e.target.value); setDSubject(""); setDExam(""); }}>
                 <option value="">All Sections</option>
                 {sectionOptions.map((s) => <option key={s} value={s}>{s}</option>)}
               </select>
@@ -219,66 +298,181 @@ export default function GenerateResultCard() {
         <div className={card + " p-5"}>
           <div className="mb-4 flex items-center gap-3 print:hidden">
             <h3 className="mr-auto flex items-center gap-2 text-lg font-bold text-navy"><FileText className="size-5 text-brand" /> Result Card Preview</h3>
+            {selected && (
+              <button type="button" onClick={() => setShowFull(true)} className="flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-navy">
+                Full Screen
+              </button>
+            )}
             <button type="button" onClick={downloadPdf} className="flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-brand"><Download className="size-4" /> Download PDF</button>
             <button type="button" onClick={() => window.print()} className="flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-navy"><Printer className="size-4" /> Print</button>
           </div>
 
           {loading && <p className="p-10 text-center text-sm text-muted">Loading...</p>}
-          {!loading && !applied && <p className="p-10 text-center text-sm text-muted">Criteria select karke Fetch Result dabayein.</p>}
-          {!loading && applied && !selected && <p className="p-10 text-center text-sm text-muted">Is criteria ka koi result nahi mila.</p>}
+          {!loading && !applied && <p className="p-10 text-center text-sm text-muted">Select the criteria and click Fetch Result.</p>}
+          {!loading && applied && !selected && <p className="p-10 text-center text-sm text-muted">No result found for the selected criteria.</p>}
 
           {selected && (
-            <div id="result-card" className="rounded-lg border-2 border-sky-200 bg-white p-6">
-              <div className="mb-4 flex items-center gap-4">
-                <span className="grid size-16 shrink-0 place-items-center rounded-full bg-blue-50 text-lg font-bold text-brand">MM</span>
-                <div className="mr-auto text-center">
-                  <h2 className="text-2xl font-bold text-navy">Muslim Model High School Pattoki</h2>
-                  <p className="text-lg font-semibold text-navy">Result Card</p>
-                  <p className="text-xs text-brand">Knowledge &bull; Character &bull; Success</p>
+            <div id="result-overlay" className={showFull ? "fixed inset-0 z-[100] flex flex-col bg-slate-100" : ""}>
+              {showFull && (
+                <div className="flex items-center gap-3 border-b border-slate-200 bg-white px-6 py-3 print:hidden">
+                  <button type="button" onClick={() => setShowFull(false)} className="flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-navy hover:bg-slate-50">
+                    <ArrowLeft className="size-4" /> Back
+                  </button>
+                  <h3 className="mr-auto text-lg font-bold text-navy">Result Card</h3>
+                  {groupList.length > 1 && (
+                    <select className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs outline-none" value={selected.key} onChange={(e) => setSelectedKey(e.target.value)}>
+                      {groupList.map((g) => <option key={g.key} value={g.key}>{g.name}</option>)}
+                    </select>
+                  )}
+                  <button type="button" onClick={downloadPdf} className="flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-brand">
+                    <Download className="size-4" /> Download PDF
+                  </button>
+                  <button type="button" onClick={() => window.print()} className="flex items-center gap-2 rounded-lg bg-brand px-4 py-2 text-xs font-medium text-white">
+                    <Printer className="size-4" /> Print
+                  </button>
                 </div>
-                <div className="text-right text-sm text-brand">Academic Session<br />{startYear} - {startYear + 1}</div>
-              </div>
+              )}
 
-              <div className="mb-4 grid grid-cols-2 gap-x-8 gap-y-1 rounded-lg border border-sky-100 bg-sky-50 p-4 text-xs">
-                {[
-                  ["Student Name", String(get(first, K.name) || "-")], ["Father Name", either(K.father)],
-                  ["Class", className(get(first, K.cls))], ["Admission No", either(K.admission)],
-                  ["Section", either(K.section)], ["Date of Birth", either(K.dob)],
-                  ["Roll No", either(K.roll)], ["Exam Type", either(K.exam)],
-                ].map(([k, v]) => (
-                  <div key={k} className="flex gap-2"><span className="w-28 text-slate-500">{k}</span>: <b className="text-navy">{v}</b></div>
-                ))}
-              </div>
+                          <div id="fit-area" className={showFull ? "flex-1 overflow-hidden p-6" : ""}>
+                <div
+                  id="fit-wrap"
+                  className={showFull ? "mx-auto max-w-4xl" : ""}
+                  style={showFull ? { transform: `scale(${fit})`, transformOrigin: "top center" } : undefined}
+                >
+                  {/* ================= RESULT CARD ================= */}
+                  <div
+                    id="result-card"
+                    className="relative mx-auto flex w-full max-w-[794px] flex-col overflow-hidden border-[6px] bg-[#f7fbff]"
+                    style={{ aspectRatio: "1 / 1.414", borderColor: HEAD, color: NAVY }}
+                  >
+                    {/* Header */}
+                    <div className="bg-white px-8 pb-1 pt-5">
+                      <div className="flex items-center gap-5">
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img src={LOGO} alt="School logo" className="h-[84px] w-[84px] shrink-0 object-contain" />
+                        <div className="mr-auto">
+                          <h2 className="text-[32px] font-extrabold leading-tight tracking-wide" style={{ color: NAVY }}>{SCHOOL_NAME}</h2>
+                          <p className="font-serif text-[18px] tracking-wider" style={{ color: NAVY }}>Knowledge &nbsp;&bull;&nbsp; Character &nbsp;&bull;&nbsp; Success</p>
+                        </div>
+                        <p className="w-36 text-right font-serif text-[14px] italic leading-snug" style={{ color: NAVY }}>Better Education<br />Brighter Future</p>
+                      </div>
+                    </div>
 
-              <table className="w-full border border-slate-200 text-center text-xs">
-                <thead className="bg-blue-600 text-white">
-                  <tr>{["Sr. #", "Subject", "Total Marks", "Obtained Marks", "Percentage", "Grade"].map((h) => <th key={h} className="px-2 py-2 font-semibold">{h}</th>)}</tr>
-                </thead>
-                <tbody>
-                  {lines.map((l, i) => (
-                    <tr key={i} className="border-t border-slate-200">
-                      <td className="px-2 py-2">{i + 1}</td>
-                      <td className="px-2 py-2 text-left">{l.subject}</td>
-                      <td className="px-2 py-2">{l.total}</td>
-                      <td className="px-2 py-2">{l.got}</td>
-                      <td className="px-2 py-2">{l.p.toFixed(0)}%</td>
-                      <td className="px-2 py-2">{l.grade}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+                    {/* Header wave */}
+                    <div className="bg-white">
+                      <svg viewBox="0 0 1000 100" preserveAspectRatio="none" className="block h-[56px] w-full">
+                        <path d="M0 30 C260 70 700 0 1000 18 L1000 32 C700 14 260 84 0 44 Z" fill="#6ab4f5" />
+                        <path d="M0 44 C260 84 700 14 1000 32 L1000 46 C700 28 260 98 0 62 Z" fill={HEAD} />
+                        <path d="M0 62 C260 98 700 28 1000 46 L1000 100 L0 100 Z" fill="#f7fbff" />
+                      </svg>
+                    </div>
 
-              <div className="mt-3 grid grid-cols-4 divide-x divide-slate-200 rounded-lg bg-sky-50 py-3 text-center text-xs">
-                <div><p className="text-slate-500">Total Marks</p><b className="text-xl text-navy">{sumTotal}</b></div>
-                <div><p className="text-slate-500">Obtained Marks</p><b className="text-xl text-navy">{sumGot}</b></div>
-                <div><p className="text-slate-500">Percentage</p><b className="text-xl text-brand">{overall.toFixed(2)}%</b></div>
-                <div><p className="text-slate-500">Result</p><b className={"rounded-full px-4 py-1 " + (pass ? "bg-emerald-100 text-emerald-700" : "bg-red-100 text-red-600")}>{pass ? "Pass" : "Fail"}</b></div>
-              </div>
+                    <div className="flex flex-1 flex-col gap-3 px-8 pb-3">
+                      {/* RESULT CARD pill */}
+                      <div className="flex justify-center">
+                        <span className="rounded-full px-16 py-2 text-[32px] font-extrabold tracking-wide text-white" style={{ background: HEAD }}>RESULT CARD</span>
+                      </div>
 
-              <div className="mt-10 flex items-end justify-between text-xs text-slate-600">
-                <div className="w-44 border-t border-slate-300 pt-1 text-center">Class Teacher</div>
-                <div className="text-center font-semibold text-navy">Muslim Model High School<br />Pattoki</div>
-                <div className="w-44 border-t border-slate-300 pt-1 text-center">Principal</div>
+                      {/* Exam title */}
+                      <div className="flex items-center justify-center gap-4">
+                        <span className="h-px w-24" style={{ background: NAVY }} />
+                        <span className="text-[16px] font-bold tracking-[0.18em]" style={{ color: NAVY }}>{examTitle}</span>
+                        <span className="h-px w-24" style={{ background: NAVY }} />
+                      </div>
+
+                      {/* Student info */}
+                      <div className="grid grid-cols-2 gap-x-10 gap-y-1 rounded-xl border bg-[#eaf4fd] px-5 py-3 text-[14px]" style={{ borderColor: LINE }}>
+                        {[
+                          ["Student Name", String(get(first, K.name) || "-")], ["Roll No", either(K.roll)],
+                          ["Father Name", either(K.father)], ["Registration No", either(K.admission)],
+                          ["Class", classShort(get(first, K.cls))], ["Academic Year", sessionText],
+                          ["Section", either(K.section)], ["Campus", String(get(first, ["campus"]) || "-")],
+                        ].map(([k, v]) => (
+                          <div key={k} className="flex gap-2">
+                            <span className="w-32 shrink-0">{k}</span>
+                            <span>:</span>
+                            <b className="font-medium">{v}</b>
+                          </div>
+                        ))}
+                      </div>
+
+                      {/* Marks table */}
+                      <div className="overflow-hidden rounded-xl border" style={{ borderColor: "#9cc8f0" }}>
+                        <table className="w-full border-collapse text-center text-[13px]" style={{ color: NAVY }}>
+                          <thead>
+                            <tr className="text-white" style={{ background: HEAD }}>
+                              {["Sr. No", "Subject", "Total Marks", "Obtained Marks", "Percentage", "Grade"].map((h, i) => (
+                                <th key={h} className={"px-2 py-2 font-semibold leading-tight " + (i === 1 ? "text-left" : "")}>{h}</th>
+                              ))}
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {lines.map((l, i) => (
+                              <tr key={i} className="border-t bg-[#eef6fd]" style={{ borderColor: LINE }}>
+                                <td className="border-r px-2 py-2" style={{ borderColor: LINE }}>{i + 1}</td>
+                                <td className="border-r px-3 py-2 text-left" style={{ borderColor: LINE }}>{l.subject}</td>
+                                <td className="border-r px-2 py-2" style={{ borderColor: LINE }}>{l.total}</td>
+                                <td className="border-r px-2 py-2" style={{ borderColor: LINE }}>{l.got}</td>
+                                <td className="border-r px-2 py-2" style={{ borderColor: LINE }}>{l.p.toFixed(0)}%</td>
+                                <td className="px-2 py-2 font-bold">{l.grade}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+
+                      {/* Overall result + totals */}
+                      <div className="grid grid-cols-2 gap-4">
+                        <div className="flex flex-col items-center justify-center rounded-xl border bg-[#eaf4fd] py-3" style={{ borderColor: LINE }}>
+                          <p className="text-[20px] font-bold">Overall Result</p>
+                          <div className="flex items-center gap-3">
+                            <span className="h-px w-12" style={{ background: NAVY }} />
+                            <span className="text-[52px] font-extrabold leading-none">{overallGrade}</span>
+                            <span className="h-px w-12" style={{ background: NAVY }} />
+                          </div>
+                          <span className={"mt-1 rounded-full px-4 py-0.5 text-[11px] font-bold tracking-widest " + (pass ? "bg-emerald-100 text-emerald-700" : "bg-red-100 text-red-600")}>
+                            {pass ? "PASS" : "FAIL"}
+                          </span>
+                        </div>
+                        <table className="w-full border-collapse overflow-hidden rounded-xl border bg-white text-[14px]" style={{ borderColor: "#9cc8f0" }}>
+                          <tbody>
+                            {[
+                              ["Total Marks", String(sumTotal)],
+                              ["Obtained Marks", String(sumGot)],
+                              ["Percentage", overall.toFixed(2) + "%"],
+                            ].map(([k, v]) => (
+                              <tr key={k} className="border-t first:border-t-0" style={{ borderColor: LINE }}>
+                                <td className="border-r px-4 py-3 font-bold" style={{ borderColor: LINE }}>{k}</td>
+                                <td className="px-4 py-3 text-center font-bold">{v}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+
+                      {/* Signatures */}
+                      <div className="mt-auto flex items-end justify-between px-2 pt-5 text-[13px] font-bold">
+                        {["Class Teacher", "Head of Section", "Principal"].map((s) => (
+                          <div key={s} className="w-44 border-t pt-1 text-center" style={{ borderColor: NAVY }}>{s}</div>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Footer wave */}
+                    <div className="relative h-[84px] shrink-0">
+                      <svg viewBox="0 0 1000 120" preserveAspectRatio="none" className="absolute inset-0 h-full w-full">
+                        <path d="M0 40 C250 0 700 70 1000 20 L1000 120 L0 120 Z" fill="#6ab4f5" />
+                        <path d="M0 62 C250 22 700 92 1000 42 L1000 120 L0 120 Z" fill={HEAD} />
+                      </svg>
+                      <div className="absolute inset-x-0 bottom-3 flex items-center justify-center gap-4 text-white">
+                        <span className="h-px w-20 bg-white/60" />
+                        <span className="font-serif text-[14px] italic">Learn Today &nbsp;&bull;&nbsp; Lead Tomorrow</span>
+                        <span className="h-px w-20 bg-white/60" />
+                      </div>
+                    </div>
+                  </div>
+                  {/* ================= /RESULT CARD ================= */}
+                </div>
               </div>
             </div>
           )}
