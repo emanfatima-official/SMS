@@ -558,7 +558,7 @@ export default function CollectFee() {
             <Search className="size-4 text-brand" />
             <input
               className="w-full bg-transparent text-xs outline-none"
-              placeholder="Search by name, father, roll no or registration no..."
+                            placeholder="Search by name, father or registration no..."
               value={term}
               onChange={(e) => setTerm(e.target.value)}
             />
@@ -598,7 +598,7 @@ export default function CollectFee() {
                   {s.grade || "Class -"}
                   {s.section ? " - " + s.section : ""}
                   {s.registration_number ? " | Reg " + s.registration_number : ""}
-                  {rollOf(s) ? " | Roll " + rollOf(s) : ""}
+                  
                   {s.campus ? " | " + s.campus : ""}
                 </span>
               </button>
@@ -621,16 +621,25 @@ export default function CollectFee() {
                     {nameOf(student)}
                     {!feesLoading && <Pill status={overall(corePaid, corePending, coreFees.length)} />}
                   </h2>
-                  <p className="text-xs text-muted">
-                    {student.grade || "Class -"}
-                    {student.section ? " - Section " + student.section : ""} | Roll No: {rollOf(student) || "-"} | {student.campus || "No campus"}
+                                   <p className="text-xs text-muted">
+                    Father: {fatherOf(student) || "-"}
                     {student.registration_number ? " | Reg No: " + student.registration_number : ""}
-                    {fatherOf(student) ? " | Father: " + fatherOf(student) : ""}
+                    {" | "}
+                    {student.grade || "Class -"}
+                    {student.section ? " - Section " + student.section : ""} | {student.campus || "No campus"}
                   </p>
                 </div>
                 <div className="flex gap-4 text-xs">
                   <div><span className="block text-muted">Paid</span><b className="text-base text-emerald-600">{money(totalPaid)}</b></div>
-                  <div><span className="block text-muted">Pending</span><b className="text-base text-red-500">{money(totalPending)}</b></div>
+                  <div>
+  <span className="block text-muted">Pending</span>
+  <b className="text-base text-red-500">{money(totalPending)}</b>
+  {allUnpaid.filter(isMonthly).length > 0 && (
+    <span className="block text-[0.7rem] text-red-500">
+      {allUnpaid.filter(isMonthly).length} {allUnpaid.filter(isMonthly).length === 1 ? "month" : "months"} pending
+    </span>
+  )}
+</div>
                 </div>
               </div>
 
