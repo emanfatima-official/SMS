@@ -14,6 +14,7 @@ export interface ChallanData {
   total: number;
   special: { category: string; concession: number } | null;
   balance?: number; // part payment: what is still pending after this payment
+  paidDate?: string; // YYYY-MM-DD: the date the fee was received (only Collect Fee sends this)
   // only the New Application page sends this: shows a small note under the total
   adjustment?: { original: number; payable: number; reasons: string[] };
   // only the New Application page sends this: printed at the bottom of the challan
@@ -116,10 +117,24 @@ export function challanNo(id: string) {
   return "FC" + new Date().getFullYear() + String(h).padStart(6, "0");
 }
 
-export default function ChallanSheet({ data, copies = 3 }: { data: ChallanData; copies?: number }) {
+export default function ChallanSheet({ data, copies = 3, hideRoll = false }: { data: ChallanData; copies?: number; hideRoll?: boolean }) {
   const shown = COPIES.slice(0, copies);
   const school = useSchoolInfo();
   const remarks = String(data.remarks ?? "").trim();
+
+  // the rows at the top of the challan
+  const infoRows: string[][] = [
+    ["Challan No.", data.no],
+    ["Student Name", data.studentName],
+    ["Registration No", data.registrationNo || "-"],
+  ];
+  if (!hideRoll) infoRows.push(["Roll No", data.rollNo || "-"]);
+  infoRows.push(["Class", data.className || "-"]);
+  infoRows.push(["Father Name", data.fatherName || "-"]);
+  infoRows.push(["Due Date", fmtDate(data.dueDate)]);
+  // only Collect Fee sends the payment date
+  if (data.paidDate) infoRows.push(["Payment Date", fmtDate(data.paidDate)]);
+
   return (
     <>
       <style>{`
@@ -152,15 +167,7 @@ export default function ChallanSheet({ data, copies = 3 }: { data: ChallanData; 
               <h4 className="my-2 text-center text-base font-bold text-navy">FEE CHALLAN</h4>
               <table className="w-full text-[0.72rem] text-navy">
                 <tbody>
-                  {[
-                    ["Challan No.", data.no],
-                    ["Student Name", data.studentName],
-                    ["Registration No", data.registrationNo || "-"],
-                    ["Roll No", data.rollNo || "-"],
-                    ["Class", data.className || "-"],
-                    ["Father Name", data.fatherName || "-"],
-                    ["Due Date", fmtDate(data.dueDate)],
-                  ].map(([k, v]) => (
+                  {infoRows.map(([k, v]) => (
                     <tr key={k}>
                       <td className="w-24 py-0.5">{k}</td>
                       <td className="w-3">:</td>

@@ -12,7 +12,8 @@ import { isSpecial, SPECIAL_DISCOUNT } from "@/components/feeRules";
 import { useProfile } from "@/components/profileContext";
 import { buildCollectionRecord, needsTransactionId, transactionIdError } from "@/components/feeCollection";
 import { splitPayment, statusAfter } from "@/components/feePayment";
-import FeeVoucher, { VoucherData } from "@/components/FeeVoucher";
+import type { VoucherData } from "@/components/FeeVoucher";
+import ChallanSheet, { ChallanData } from "@/components/ChallanSheet";
 import { reserveChallanNumbers } from "@/components/challanNumbers";
 import { summarizePayment } from "@/components/feeVoucherData";
 
@@ -51,15 +52,15 @@ const dateOf = (r: any) => String(r.due_date || r.created_at || "").slice(0, 10)
 
 const isMonthly = (r: any) => /monthly|tuition/i.test(String(r.fee_type ?? ""));
 
-// NEW: the month of a fee record, like "2026-12"
+// the month of a fee record, like "2026-12"
 const monthKey = (r: any) => String(r.period || r.due_date || "").slice(0, 7);
-// NEW: "Dec 2026" from "2026-12"
+// "Dec 2026" from "2026-12"
 function ymText(ym: string) {
   const d = new Date(ym + "-01T12:00:00");
   return isNaN(d.getTime()) ? ym : d.toLocaleDateString("en-GB", { month: "short", year: "numeric" });
 }
 
-// NEW: the monthly fee saved on the student record (column "Monthly Fee" / monthly_fee / MonthlyFee ...)
+// the monthly fee saved on the student record (column "Monthly Fee" / monthly_fee / MonthlyFee ...)
 const STUDENT_FEE_NAMES = ["monthlyfee", "monthlyfees", "tuitionfee", "feeamount", "fee", "fees"];
 function studentFeeOf(s: any): number {
   if (!s) return 0;
@@ -164,14 +165,27 @@ export default function CollectFee() {
   const [busy, setBusy] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [amountText, setAmountText] = useState("");
+  // the date the fee is received (default: today). It is saved in the database and printed on the challan.
+  const [payDate, setPayDate] = useState(toISO(new Date()));
+  // pending fees that the user UNTICKED (all pending fees are ticked by default)
+  const [skipIds, setSkipIds] = useState<string[]>([]);
+  const toggleSkip = (id: string) => setSkipIds((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
   const [error, setError] = useState("");
   const [structFee, setStructFee] = useState<number | null>(null);
-  // NEW: the monthly fee saved on the picked student, and the advance months chosen in this screen
+  // the monthly fee saved on the picked student, and the advance months chosen in this screen
   const [studentFee, setStudentFee] = useState(0);
   const [extraMonths, setExtraMonths] = useState<string[]>([]);
-  const [addYm, setAddYm] = useState("");
+  // "Add another month": month and year are chosen from two dropdowns
+  const [addYear, setAddYear] = useState(String(new Date().getFullYear()));
+  const [addMon, setAddMon] = useState("");
+  const addYm = addMon ? `${addYear}-${addMon}` : "";
+  const thisYear = new Date().getFullYear();
+  const yearOptions = Array.from({ length: 7 }, (_, i) => String(thisYear - 1 + i));
+  const monthNames = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
   const [done, setDone] = useState<{ total: number; approved: boolean; remaining: number } | null>(null);
+  // "challan" marks that a fee was just collected; "sheet" is the design that is shown (preview) and printed after Collect Fee
   const [challan, setChallan] = useState<VoucherData | null>(null);
+  const [sheet, setSheet] = useState<ChallanData | null>(null);
   // true for a New Admission student: all 3 fees are shown. It is set when the student is picked,
   // so the list does not change by itself after the admission gets approved.
   const [showAllFees, setShowAllFees] = useState(false);
@@ -236,12 +250,7 @@ export default function CollectFee() {
     return isNewAdmissionStudent(s) ? overall(c.aPaid, c.aPending, c.aN) : overall(c.paid, c.pending, c.n);
   };
 
-  // after a fee is collected the voucher opens in the print window by itself
-  useEffect(() => {
-    if (!challan) return;
-    const t = setTimeout(() => window.print(), 400);
-    return () => clearTimeout(t);
-  }, [challan]);
+  // the challan is NOT printed automatically: the user checks the preview and presses "Print Challan"
 
   const q = term.trim().toLowerCase();
   const filtered = students.filter(
@@ -273,7 +282,7 @@ export default function CollectFee() {
     setStructFee(data ? Number(data.monthly_fee) || 0 : null);
   }
 
-  // NEW: the monthly fee that was saved on the student record
+  // the monthly fee that was saved on the student record
   async function loadStudentFee(s: any) {
     const { data } = await supabase.from("students").select("*").eq("id", s.id).maybeSingle();
     setStudentFee(studentFeeOf(data));
@@ -284,10 +293,13 @@ export default function CollectFee() {
     setError("");
     setDone(null);
     setChallan(null);
+    setSheet(null);
     setStructFee(null);
     setStudentFee(0);
     setExtraMonths([]);
-    setAddYm("");
+    setSkipIds([]);
+    setPayDate(toISO(new Date()));
+    setAddMon("");
     setTxnId("");
     setShowAllFees(isNewAdmissionStudent(s));
     // new fee records are created only for the user's own campus (another campus can only be collected)
@@ -295,10 +307,10 @@ export default function CollectFee() {
     await Promise.all([loadFees(s), loadStructure(s), loadStudentFee(s)]);
   }
 
-  // NEW: the fee of one month: the student's own monthly fee, or the Fee Structure if the student has none
+  // the fee of one month: the student's own monthly fee, or the Fee Structure if the student has none
   const monthFee = studentFee > 0 ? studentFee : structFee || 0;
 
-  // NEW: advance months (not saved yet): they get a real record only when the fee is collected
+  // advance months (not saved yet): they get a real record only when the fee is collected
   const existingMonths = new Set(fees.filter(isMonthly).map(monthKey));
   const virtualRows = extraMonths
     .filter((ym) => !existingMonths.has(ym))
@@ -321,16 +333,18 @@ export default function CollectFee() {
     if (exists) return setError(`The fee of ${ymText(addYm)} already exists (${statusLabel(exists)}).`);
     if (extraMonths.includes(addYm)) return setError(`${ymText(addYm)} is already added.`);
     setExtraMonths((p) => [...p, addYm].sort());
-    setAddYm("");
+    setAddMon("");
   }
 
   // New Admission student: all 3 fees. Any other student: only the Monthly Fee.
   const shown = [...fees, ...virtualRows]
     .filter((r) => (showAllFees ? isAdmissionFee(r) : isMonthly(r)))
     .sort((x, y) => typeRank(x) - typeRank(y) || (dateOf(x) < dateOf(y) ? -1 : 1));
-  const unpaid = shown.filter((r) => pendingOf(r) > 0);
+  const allUnpaid = shown.filter((r) => pendingOf(r) > 0);
+  // only the ticked fees are collected
+  const unpaid = allUnpaid.filter((r) => !skipIds.includes(String(r.id)));
   const payTotal = unpaid.reduce((t, r) => t + pendingOf(r), 0);
-  const totalPending = payTotal;
+  const totalPending = allUnpaid.reduce((t, r) => t + pendingOf(r), 0);
   const totalPaid = shown.reduce((t, r) => t + paidOf(r), 0);
   const corePaid = totalPaid;
   const corePending = totalPending;
@@ -350,12 +364,14 @@ export default function CollectFee() {
     setBusy(true);
     setDone(null);
     setChallan(null);
+    setSheet(null);
     const no = "FT-" + Date.now().toString().slice(-7);
-    const today = toISO(new Date());
+    // the date chosen in "Payment Date" (default: today)
+    const today = /^\d{4}-\d{2}-\d{2}$/.test(payDate) ? payDate : toISO(new Date());
     // only the fees that get money in this payment, with the part each one gets
     let rowsToPay: { row: any; amount: number }[] = unpaid.map((r, i) => ({ row: r, amount: split.pays[i] })).filter((x) => x.amount > 0);
 
-    // NEW: the advance months that really get money now are saved as real fee records first
+    // the advance months that really get money now are saved as real fee records first
     const createdByMonth = new Map<string, any>();
     const newOnes = rowsToPay.filter((x) => x.row.virtual);
     if (newOnes.length > 0) {
@@ -446,7 +462,7 @@ export default function CollectFee() {
       }
     }
 
-    // the voucher of the fee that was just collected (2 copies are printed)
+    // the challan of the fee that was just collected
     const { data: full } = await supabase.from("students").select("*").eq("id", student.id).maybeSingle();
     const st = full || student;
     const category = String(st.special_category ?? "");
@@ -484,7 +500,24 @@ export default function CollectFee() {
       otherHeads: rowsToPay.filter((x) => !isMonthly(x.row)).map((x) => ({ name: feeLabel(x.row), amount: x.amount })),
       special: isSpecial(category) ? { category, concession: Number(st.concession) || SPECIAL_DISCOUNT } : null,
     });
+    // the design that is shown and printed in Collect Fee (School Copy + Student Copy, no Roll No)
+    setSheet({
+      no: voucherNo,
+      studentName: nameOf(st),
+      registrationNo: String(st.registration_number ?? student.registration_number ?? ""),
+      rollNo: "",
+      className: normGrade(st.grade),
+      fatherName: fatherOf(st),
+      campusLabel: String(st.campus ?? ""),
+      dueDate: String(rowsToPay[0].row.due_date || today).slice(0, 10),
+      heads: rowsToPay.map((x) => ({ name: feeLabel(x.row), amount: x.amount })),
+      total,
+      special: isSpecial(category) ? { category, concession: Number(st.concession) || SPECIAL_DISCOUNT } : null,
+      balance: split.remaining > 0 ? split.remaining : undefined,
+      paidDate: today,
+    });
     setDone({ total, approved, remaining: split.remaining });
+    setSkipIds([]);
     setConfirmOpen(false);
     setTxnId("");
     setBusy(false);
@@ -492,6 +525,18 @@ export default function CollectFee() {
 
   return (
     <div className="flex flex-col gap-3 p-5">
+      {/* print only the challan (School Copy + Student Copy), not the rest of the page.
+          If the 2 copies look cramped, change "landscape" to "portrait". */}
+      <style>{`
+        @page { size: A4 landscape; margin: 6mm; }
+        @media print {
+          body * { visibility: hidden !important; }
+          #collect-sheet, #collect-sheet * { visibility: visible !important; }
+          #collect-sheet { position: absolute; left: 0; top: 0; width: 100%; }
+          * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+        }
+      `}</style>
+
       <section className="flex items-start justify-between gap-3">
         <div>
           <h1 className="text-3xl font-bold text-navy">Collect Fee</h1>
@@ -647,12 +692,22 @@ export default function CollectFee() {
                         <table className="w-full text-left text-xs">
                           <thead>
                             <tr className="bg-blue-50 text-brand">
-                              {["Fee", "Due Date", "Amount", "Paid", "Pending", "Status"].map((h) => <th key={h} className="px-2 py-1.5 font-normal">{h}</th>)}
+                              {["", "Fee", "Due Date", "Amount", "Paid", "Pending", "Status"].map((h) => <th key={h || "tick"} className="px-2 py-1.5 font-normal">{h}</th>)}
                             </tr>
                           </thead>
                           <tbody>
                             {shown.map((r) => (
                               <tr key={r.id} className="border-b border-slate-100">
+                                <td className="px-2 py-2">
+                                  {canCollect && pendingOf(r) > 0 ? (
+                                    <input
+                                      type="checkbox"
+                                      className="size-4 cursor-pointer accent-blue-600"
+                                      checked={!skipIds.includes(String(r.id))}
+                                      onChange={() => toggleSkip(String(r.id))}
+                                    />
+                                  ) : null}
+                                </td>
                                 <td className="px-2 py-2">
                                   {feeLabel(r)}
                                   {r.virtual && <span className="ml-1 rounded-full bg-violet-100 px-1.5 py-0.5 text-[0.6rem] text-violet-700">Advance</span>}
@@ -679,18 +734,26 @@ export default function CollectFee() {
                       </div>
                     )}
 
-                    {/* NEW: receive the fee of another month (for example December or January) in advance */}
+                    {/* receive the fee of another month (for example December or January) in advance */}
                     {canCollect && (
                       <div className="mt-3 flex flex-wrap items-end gap-3 rounded-lg border border-dashed border-slate-300 p-3">
                         <label className="flex flex-col gap-1 text-xs text-navy">
                           Add another month
-                          <input type="month" className={input + " py-2"} value={addYm} onChange={(e) => setAddYm(e.target.value)} />
+                          <span className="flex gap-2">
+                            <select className={input + " py-2"} value={addMon} onChange={(e) => setAddMon(e.target.value)}>
+                              <option value="">Month</option>
+                              {monthNames.map((m, i) => <option key={m} value={String(i + 1).padStart(2, "0")}>{m}</option>)}
+                            </select>
+                            <select className={input + " py-2"} value={addYear} onChange={(e) => setAddYear(e.target.value)}>
+                              {yearOptions.map((y) => <option key={y} value={y}>{y}</option>)}
+                            </select>
+                          </span>
                         </label>
                         <button type="button" onClick={addMonth} className="rounded-lg border border-brand px-4 py-2 text-xs font-medium text-brand hover:bg-blue-50">
                           Add Month
                         </button>
                         <span className="max-w-sm text-[0.7rem] text-muted">
-                          To receive the fee of a coming month (like December or January), choose it and press Add Month. It is saved only when you collect the fee.
+                          To receive the fee of a coming month (like December or January), choose the month and year and press Add Month. It is saved only when you collect the fee.
                         </span>
                       </div>
                     )}
@@ -698,7 +761,7 @@ export default function CollectFee() {
                 )}
               </div>
 
-              {!feesLoading && unpaid.length > 0 && canCollect && (
+              {!feesLoading && allUnpaid.length > 0 && canCollect && (
                 <div className={card + " flex flex-wrap items-end justify-between gap-4"}>
                   <div className="flex flex-wrap items-end gap-4">
                     <div className="flex flex-col gap-2">
@@ -707,15 +770,30 @@ export default function CollectFee() {
                           {METHODS.map((m) => <option key={m}>{m}</option>)}
                         </select>
                       </label>
+                      <label className="flex flex-col gap-1 text-xs text-navy">Payment Date
+                        <input type="date" className={input + " min-w-40 py-2"} value={payDate} max={toISO(new Date())} onChange={(e) => setPayDate(e.target.value)} />
+                      </label>
                       {needsTransactionId(method) && (
                         <label className="flex flex-col gap-1 text-xs text-navy">Transaction ID
                           <input className={input + " min-w-40 py-2"} value={txnId} onChange={(e) => setTxnId(e.target.value)} placeholder={method + " transaction ID"} />
                         </label>
                       )}
                     </div>
-                    <div className="text-xs"><span className="block text-muted">Total pending</span><b className="text-xl text-navy">{money(payTotal)}</b></div>
+                    <div className="text-xs"><span className="block text-muted">Selected total</span><b className="text-xl text-navy">{money(payTotal)}</b></div>
                   </div>
-                  <button type="button" disabled={busy} onClick={() => { const txnErr = transactionIdError(method, txnId); if (txnErr) return setError(txnErr); setError(""); setAmountText(String(payTotal)); setConfirmOpen(true); }} className="rounded-lg bg-brand px-8 py-3 text-sm font-medium text-white hover:opacity-90 disabled:opacity-50">
+                  <button
+                    type="button"
+                    disabled={busy || unpaid.length === 0}
+                    onClick={() => {
+                      const txnErr = transactionIdError(method, txnId);
+                      if (txnErr) return setError(txnErr);
+                      if (!payDate || payDate > toISO(new Date())) return setError("Please choose a valid payment date (it cannot be in the future).");
+                      setError("");
+                      setAmountText(String(payTotal));
+                      setConfirmOpen(true);
+                    }}
+                    className="rounded-lg bg-brand px-8 py-3 text-sm font-medium text-white hover:opacity-90 disabled:opacity-50"
+                  >
                     {busy ? "Saving..." : "Collect Fee"}
                   </button>
                 </div>
@@ -725,14 +803,18 @@ export default function CollectFee() {
                 <>
                   <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800">
                     <span className="flex flex-wrap items-center gap-2">
-                      <CheckCircle2 className="size-5" /> Fee of <b>{money(done.total)}</b> collected.{done.remaining > 0 && <> <b>{money(done.remaining)}</b> is still pending (part payment).</>} The voucher (2 copies) is ready to print.
+                      <CheckCircle2 className="size-5" /> Fee of <b>{money(done.total)}</b> collected.{done.remaining > 0 && <> <b>{money(done.remaining)}</b> is still pending (part payment).</>} Please check the challan preview below, then click Print Challan.
                       {done.approved && <span>Admission approved and student is now Active.</span>}
                     </span>
                     <button type="button" onClick={() => window.print()} className="flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-medium text-white hover:opacity-90">
-                      <Printer className="size-4" /> Print Voucher
+                      <Printer className="size-4" /> Print Challan
                     </button>
                   </div>
-                  <FeeVoucher data={challan} copies={1} labels={["Student Copy"]} />
+                  {sheet && (
+                    <div id="collect-sheet">
+                      <ChallanSheet data={sheet} copies={2} hideRoll />
+                    </div>
+                  )}
                 </>
               )}
 
@@ -742,9 +824,9 @@ export default function CollectFee() {
                 <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
                   <div className="w-full max-w-md rounded-xl bg-white p-5 shadow-lg">
                     <h3 className="text-base font-semibold text-navy">Receive Payment</h3>
-                    <p className="mt-1 text-xs text-muted">{nameOf(student)} - {method}{needsTransactionId(method) ? " - Transaction ID " + txnId.trim() : ""}</p>
+                    <p className="mt-1 text-xs text-muted">{nameOf(student)} - {method}{needsTransactionId(method) ? " - Transaction ID " + txnId.trim() : ""} - {fmtDate(payDate)}</p>
                     <div className="mt-4 flex items-center justify-between text-sm">
-                      <span className="text-muted">Total pending</span>
+                      <span className="text-muted">Selected total</span>
                       <b className="text-navy">{money(payTotal)}</b>
                     </div>
                     <label className="mt-3 flex flex-col gap-1 text-xs text-navy">Amount received (Rs.)
