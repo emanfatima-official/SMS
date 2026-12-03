@@ -285,7 +285,24 @@ export default function CollectFee() {
   // the monthly fee that was saved on the student record
   async function loadStudentFee(s: any) {
     const { data } = await supabase.from("students").select("*").eq("id", s.id).maybeSingle();
-    setStudentFee(studentFeeOf(data));
+    const fee = studentFeeOf(data);
+    setStudentFee(fee);
+    return { fee, special: isSpecial(String(data?.special_category ?? "")) };
+  }
+
+  // unpaid monthly fee records (nothing paid yet) are corrected to the fee saved on the student record
+  async function syncMonthlyAmounts(s: any, rows: any[], fee: number) {
+    const wrong = rows.filter((r) => isMonthly(r) && !isPaid(r) && paidOf(r) === 0 && amountOf(r) !== fee);
+    if (wrong.length === 0) return;
+    const { error: upErr } = await supabase
+      .from("student_fees")
+      .update({ amount: fee })
+      .in("id", wrong.map((r) => r.id));
+    if (upErr) {
+      setError("Could not correct the monthly fee amount: " + upErr.message);
+      return;
+    }
+    await loadFees(s);
   }
 
   async function pick(s: any) {
@@ -303,10 +320,13 @@ export default function CollectFee() {
     setTxnId("");
     setShowAllFees(isNewAdmissionStudent(s));
     // new fee records are created only for the user's own campus (another campus can only be collected)
-    if (ownsStudent(s)) await ensureFees(s);
-    await Promise.all([loadFees(s), loadStructure(s), loadStudentFee(s)]);
+        if (ownsStudent(s)) await ensureFees(s);
+    const [rows, , sf] = await Promise.all([loadFees(s), loadStructure(s), loadStudentFee(s)]);
+    // special category students are skipped: their concession is already adjusted in their fee records
+    if (sf.fee > 0 && !sf.special && canEditCampus("fees.collect", s.campus)) {
+      await syncMonthlyAmounts(s, rows, sf.fee);
+    }
   }
-
   // the fee of one month: the student's own monthly fee, or the Fee Structure if the student has none
   const monthFee = studentFee > 0 ? studentFee : structFee || 0;
 
@@ -508,6 +528,7 @@ export default function CollectFee() {
       rollNo: "",
       className: normGrade(st.grade),
       fatherName: fatherOf(st),
+            section: String(st.section ?? student.section ?? ""),
       campusLabel: String(st.campus ?? ""),
       dueDate: String(rowsToPay[0].row.due_date || today).slice(0, 10),
       heads: rowsToPay.map((x) => ({ name: feeLabel(x.row), amount: x.amount })),
