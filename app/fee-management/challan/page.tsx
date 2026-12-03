@@ -427,7 +427,12 @@ export default function GenerateChallan() {
   const [listOpen, setListOpen] = useState(false);
   const [studentId, setStudentId] = useState("");
   const [template, setTemplate] = useState(TEMPLATES[0]);
-  const [copies, setCopies] = useState(1);
+    const [copies, setCopies] = useState(1);
+  // the due date printed on the challans: by default the 10th of this month, and the user can change it
+  const [dueInput, setDueInput] = useState(() => {
+    const n = new Date();
+    return toISO(new Date(n.getFullYear(), n.getMonth(), 10));
+  });
 
   // print the challans of a whole class
     // the whole-class print starts on the user's own campus (a campus user can still choose another campus)
@@ -483,7 +488,7 @@ export default function GenerateChallan() {
     .filter((s) => !q || [nameOf(s), rollOf(s), fatherOf(s), String(s.registration_number ?? "")].some((v) => v.toLowerCase().includes(q)))
     .slice(0, 8);
 
-  const student = students.find((s) => String(s.registration_number ?? "") === studentId);
+   const student = students.find((s) => String(s.id ?? "") === studentId);
 
   // ---------- Fee of the selected student: only the unpaid MONTHLY fee ----------
   const studentFees = student
@@ -504,7 +509,7 @@ export default function GenerateChallan() {
   const total = heads.reduce((s, h) => s + h.amount, 0);
 
   const dues = usable.map((r) => String(r.due_date || "").slice(0, 10)).filter(Boolean).sort();
-  const dueDate = dues[0] || toISO(new Date());
+    const dueDate = dueInput || dues[0] || toISO(new Date());
 
   const campus = String(student?.campus ?? "");
   const campusLabel = campus ? (/campus/i.test(campus) ? campus : campus + " Campus") : "";
@@ -581,7 +586,7 @@ export default function GenerateChallan() {
     setBkBusy("Preparing challans...");
     const fresh = await fetchAll("student_fees");
     setFees(fresh);
-    const { items, skipped } = buildBulk(list, fresh, toISO(new Date())); // the date printed on the challans is today's date
+        const { items, skipped } = buildBulk(list, fresh, dueInput); // the due date chosen in the Due Date field
     if (items.length > 0) {
       try {
         const numbers = await reserveChallanNumbers(items.length);
@@ -648,7 +653,7 @@ export default function GenerateChallan() {
           <DateNow />
         </div>
 
-        <div className="grid grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto] items-end gap-3">
+                <div className="grid grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.1fr)_auto] items-end gap-3">
           <div>
             <label className="mb-1 block whitespace-nowrap text-xs font-medium text-brand">Campus</label>
             <div className="flex items-center gap-2 rounded-lg border border-slate-300 px-3 py-2.5 text-sm text-navy">
@@ -688,6 +693,13 @@ export default function GenerateChallan() {
                 <option value={2}>2 Copies</option>
                 <option value={3}>3 Copies</option>
               </select>
+            </div>
+          </div>
+                    <div>
+            <label className="mb-1 block whitespace-nowrap text-xs font-medium text-brand">Due Date</label>
+            <div className="flex items-center gap-2 rounded-lg border border-slate-300 px-3 py-2.5 text-sm text-navy">
+              <Calendar className="size-4 shrink-0 text-brand" />
+              <input type="date" className="w-full min-w-0 bg-transparent outline-none" value={dueInput} onChange={(e) => setDueInput(e.target.value)} />
             </div>
           </div>
           <button
@@ -784,7 +796,7 @@ export default function GenerateChallan() {
           </section>
 
           {/* Options */}
-          <section className="grid grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_auto] items-end gap-4 rounded-xl bg-white p-4 shadow-sm">
+                    <section className="grid grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_minmax(0,1fr)_auto] items-end gap-4 rounded-xl bg-white p-4 shadow-sm">
             <div>
               <label className="mb-1 block whitespace-nowrap text-xs font-medium text-brand">Challan Template</label>
               <div className="flex items-center gap-2 rounded-lg border border-slate-300 px-3 py-2.5 text-sm text-navy">
@@ -803,6 +815,20 @@ export default function GenerateChallan() {
                   <option value={2}>2 Copies</option>
                   <option value={3}>3 Copies</option>
                 </select>
+              </div>
+            </div>
+                        <div>
+              <label className="mb-1 block whitespace-nowrap text-xs font-medium text-brand">Due Date</label>
+              <div className="flex items-center gap-2 rounded-lg border border-slate-300 px-3 py-2.5 text-sm text-navy">
+                <Calendar className="size-4 shrink-0 text-brand" />
+                <input type="date" className="w-full min-w-0 bg-transparent outline-none" value={dueInput} onChange={(e) => setDueInput(e.target.value)} />
+              </div>
+            </div>
+                        <div>
+              <label className="mb-1 block whitespace-nowrap text-xs font-medium text-brand">Due Date</label>
+              <div className="flex items-center gap-2 rounded-lg border border-slate-300 px-3 py-2.5 text-sm text-navy">
+                <Calendar className="size-4 shrink-0 text-brand" />
+                <input type="date" className="w-full min-w-0 bg-transparent outline-none" value={dueInput} onChange={(e) => setDueInput(e.target.value)} />
               </div>
             </div>
             <button

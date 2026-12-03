@@ -1,5 +1,17 @@
 "use client";
+import { useState } from "react";
 import { useSchoolInfo } from "@/components/useSchoolInfo";
+
+// The school logo. Put the logo file in the project's "public" folder and write its name here
+// (for example "/logo.png" for public/logo.png). If the file is not found, the MMHS circle is shown instead.
+const LOGO_SRC = "/images/logo.png";
+
+// The campus phone numbers printed at the top of every challan (one line)
+const CAMPUS_PHONES = [
+  { name: "Bader Colony", phone: "0306-2738938" },
+  { name: "Abbas Park", phone: "0301-4508431" },
+  { name: "Mega Road", phone: "0301-6452054" },
+];
 
 export interface ChallanData {
   no: string;
@@ -7,6 +19,7 @@ export interface ChallanData {
   registrationNo: string;
   rollNo: string;
   className: string;
+  section?: string; // shown next to the class, like "One - RED"
   fatherName: string;
   campusLabel: string;
   dueDate: string; // YYYY-MM-DD
@@ -121,6 +134,8 @@ export default function ChallanSheet({ data, copies = 3, hideRoll = false }: { d
   const shown = COPIES.slice(0, copies);
   const school = useSchoolInfo();
   const remarks = String(data.remarks ?? "").trim();
+  // if the logo file is missing, the MMHS circle is shown instead
+  const [logoOk, setLogoOk] = useState(true);
 
   // the rows at the top of the challan
   const infoRows: string[][] = [
@@ -129,7 +144,8 @@ export default function ChallanSheet({ data, copies = 3, hideRoll = false }: { d
     ["Registration No", data.registrationNo || "-"],
   ];
   if (!hideRoll) infoRows.push(["Roll No", data.rollNo || "-"]);
-  infoRows.push(["Class", data.className || "-"]);
+  const sec = String(data.section ?? "").trim();
+  infoRows.push(["Class", (data.className || "-") + (sec ? " - " + sec : "")]);
   infoRows.push(["Father Name", data.fatherName || "-"]);
   infoRows.push(["Due Date", fmtDate(data.dueDate)]);
   // only Collect Fee sends the payment date
@@ -152,16 +168,37 @@ export default function ChallanSheet({ data, copies = 3, hideRoll = false }: { d
           <div key={c.title} className="overflow-hidden rounded-xl bg-white" style={{ border: `2px solid ${c.border}` }}>
             <div className="px-3 py-2 text-sm font-semibold text-navy" style={{ background: c.bg }}>{c.title}</div>
             <div className="p-3">
-              <div className="flex items-center gap-3 border-b border-slate-200 pb-2">
-                <div className="grid size-14 shrink-0 place-items-center rounded-full bg-blue-100 text-xs font-bold text-brand">MMHS</div>
-                <div>
-                  <b className="block text-sm text-navy">{school.school_name}</b>
-                  {data.campusLabel && <i className="block text-[0.7rem] text-brand">{data.campusLabel}</i>}
-                  {school.tagline && <i className="block text-[0.65rem] text-brand">{school.tagline}</i>}
-                  {(school.address || school.phone) && (
-                    <span className="block text-[0.6rem] text-slate-600">{[school.address, school.phone].filter(Boolean).join(" | ")}</span>
+              <div className="border-b border-slate-200 pb-2">
+                <div className="flex items-center gap-3">
+                  {logoOk ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={LOGO_SRC}
+                      alt="Muslim Model High School"
+                      className="size-14 shrink-0 rounded-full object-contain"
+                      onError={() => setLogoOk(false)}
+                    />
+                  ) : (
+                    <div className="grid size-14 shrink-0 place-items-center rounded-full bg-blue-100 text-xs font-bold text-brand">MMHS</div>
                   )}
+                  <div>
+                    <b className="block text-sm text-navy">{school.school_name}</b>
+                    {data.campusLabel && <i className="block text-[0.7rem] text-brand">{data.campusLabel}</i>}
+                    {school.tagline && <i className="block text-[0.65rem] text-brand">{school.tagline}</i>}
+                  </div>
                 </div>
+                {/* the three campuses with their phone numbers, in one line */}
+                <p
+                  className="mt-1.5 text-center leading-tight text-slate-600"
+                  style={{ fontSize: copies >= 3 ? "0.5rem" : "0.6rem" }}
+                >
+                  <span className="block whitespace-nowrap">
+                    {CAMPUS_PHONES.slice(0, 2).map((p) => `${p.name}: ${p.phone}`).join(" | ")}
+                  </span>
+                  <span className="block whitespace-nowrap">
+                    {CAMPUS_PHONES.slice(2).map((p) => `${p.name}: ${p.phone}`).join(" | ")}
+                  </span>
+                </p>
               </div>
 
               <h4 className="my-2 text-center text-base font-bold text-navy">FEE CHALLAN</h4>

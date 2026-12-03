@@ -3,7 +3,7 @@
 
 import { useState, useEffect } from "react";
 import Link from "next/link";
-import { Bell, Building2, Calendar, Zap, FileText, Eye, User, Wallet, Receipt, Lock, GraduationCap } from "lucide-react";
+import { Bell, Building2, Calendar, ChevronDown, Zap, FileText, Eye, User, Wallet, Receipt, Lock, GraduationCap } from "lucide-react";
 import { campuses } from "@/components/campusData";
 import { supabase } from "@/components/supabaseClient";
 import { GRADES } from "@/components/gradeData";
@@ -15,6 +15,7 @@ const field = "rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs o
 const campusList = campuses.filter((c) => !/^\s*all\b/i.test(c.name));
 const FEE_COLORS = ["#1a6dff", "#f5a623", "#12c47a", "#9b4dff", "#ec4899", "#06b6d4"];
 const PERIODS = [
+  { v: "day", t: "Selected Date" },
   { v: "1", t: "Last 30 Days" },
   { v: "3", t: "Last 3 Months" },
   { v: "6", t: "Last 6 Months" },
@@ -90,8 +91,9 @@ function Donut({ parts, size = "size-24", inner = "size-16", children }: { parts
   );
 }
 
-function AttendanceCard({ title, icon, rows, loading, href, today }: { title: string; icon?: React.ReactNode; rows: any[]; loading: boolean; href: string; today: string }) {
-  const [mode, setMode] = useState("latest");
+function AttendanceCard({ title, icon, rows, loading, href, today, day }: { title: string; icon?: React.ReactNode; rows: any[]; loading: boolean; href: string; today: string; day: string }) {
+  // "day" = the date chosen at the top of the dashboard, otherwise a whole month
+  const [mode, setMode] = useState("day");
   const base = today ? new Date(today + "T12:00:00") : new Date();
   const months = Array.from({ length: 12 }, (_, i) => {
     const d = new Date(base.getFullYear(), base.getMonth() - i, 1);
@@ -101,33 +103,32 @@ function AttendanceCard({ title, icon, rows, loading, href, today }: { title: st
     };
   });
 
-  const last = rows.reduce((m, r) => (String(r.date) > m ? String(r.date) : m), "");
-  const shown = mode === "latest" ? rows.filter((r) => String(r.date) === last) : rows.filter((r) => String(r.date).slice(0, 7) === mode);
+  const shown = mode === "day" ? rows.filter((r) => String(r.date) === day) : rows.filter((r) => String(r.date).slice(0, 7) === mode);
 
   const count = (s: string) => shown.filter((r) => norm(r.status) === s).length;
   const present = count("present"), absent = count("absent"), late = count("late"), leave = count("leave");
   const total = shown.length;
   const days = new Set(shown.map((r) => String(r.date))).size;
-  const lastLabel = last ? new Date(last + "T12:00:00").toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }) : "";
+  const dayText = day ? new Date(day + "T12:00:00").toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }) : "";
   const sub = loading
     ? "\u00A0"
-    : mode === "latest"
-      ? last ? (last === today ? "Today" : "Last marked: " + lastLabel) : "\u00A0"
+    : mode === "day"
+      ? day === today ? "Today" : dayText
       : days + (days === 1 ? " day" : " days") + " marked";
 
   return (
     <div className={clickCard + " h-full"}>
       <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
         <h3 className="flex items-center gap-2 text-base font-semibold text-navy">{icon}{title}</h3>
-        <select className={field} value={mode} onChange={(e) => setMode(e.target.value)} aria-label="Select month">
-          <option value="latest">Last Marked Day</option>
+        <select className={field} value={mode} onChange={(e) => setMode(e.target.value)} aria-label="Select period">
+          <option value="day">Selected Date</option>
           {months.map((m) => <option key={m.v} value={m.v}>{m.t}</option>)}
         </select>
       </div>
       <Link href={href} className="block">
         <p className="mb-2 text-[0.65rem] text-slate-700">{sub}</p>
         {!loading && total === 0 ? (
-          <p className="py-8 text-center text-xs text-slate-700">{mode === "latest" ? "No attendance has been marked yet." : "No attendance marked in this month."}</p>
+          <p className="py-8 text-center text-xs text-slate-700">{mode === "day" ? "No attendance was marked on this date." : "No attendance marked in this month."}</p>
         ) : (
           <div className="flex items-center justify-around">
             <Donut parts={[[present, "#12c47a"], [late, "#f5a623"], [absent, "#ef4444"], [leave, "#1a6dff"]]}>
@@ -156,6 +157,7 @@ export default function Dashboard() {
 
   const [teachers, setTeachers] = useState<any[]>([]);
   const [classes, setClasses] = useState<any[]>([]);
+  const [students, setStudents] = useState<any[]>([]);
   const [fees, setFees] = useState<any[]>([]);
   const [attendance, setAttendance] = useState<any[]>([]);
   const [apps, setApps] = useState<any[]>([]);
@@ -168,11 +170,20 @@ export default function Dashboard() {
   const campus = campusSel ?? (isAdmin ? "" : myCampus);
   // true while a campus user is looking at any campus other than their own (or at All Campuses)
   const viewingOthers = !isAdmin && norm(campus) !== norm(myCampus);
-  const [period, setPeriod] = useState("6");
+  // "day" = the date chosen at the top: the class-wise table and the fee type chart show that date
+  const [period, setPeriod] = useState("day");
+  // the date chosen at the top of the dashboard ("" = today)
+  const [dateSel, setDateSel] = useState("");
 
   useEffect(() => {
     setNow(new Date());
   }, []);
+
+  const todayIso = now ? toISO(now) : "";
+  const day = dateSel || todayIso;
+  const isToday = day === todayIso;
+  const dayLabel = day ? new Date(day + "T12:00:00").toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" }) : "";
+  const dayShort = day ? new Date(day + "T12:00:00").toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }) : "";
 
   useEffect(() => {
     // wait until we know who is logged in
@@ -181,21 +192,23 @@ export default function Dashboard() {
       setLoading(true);
       const from = new Date();
       from.setDate(from.getDate() - 365);
-      const [t, c, f, a, ap, le] = await Promise.all([
+      const [t, c, f, a, ap, le, st] = await Promise.all([
         fetchAll("teachers", "*"),
         fetchClasses(),
         fetchAll("student_fees", "id,student_name,grade,campus,fee_type,amount,paid_amount,status,due_date,paid_date,receipt_no,created_at"),
         fetchAttendance(toISO(from)),
         fetchAll("applications", "name,grade,status,campus,created_at"),
         fetchAll("ledger_entries", "entry_date,campus,type,amount"),
+        fetchAll("students", "id,campus,status"),
       ]);
       setTeachers(t.rows);
       setClasses(c.rows);
       setFees(f.rows);
       setApps(ap.rows);
       setLedger(le.rows);
+      setStudents(st.rows);
       setAttendance(a.rows);
-      setErrors([t.error, c.error, f.error, a.error, ap.error, le.error].filter(Boolean));
+      setErrors([t.error, c.error, f.error, a.error, ap.error, le.error, st.error].filter(Boolean));
       setLoading(false);
     }
     load();
@@ -203,8 +216,10 @@ export default function Dashboard() {
 
   const inCampus = (r: any) => !campus || norm(r.campus) === norm(campus);
   const show = (n: number) => (loading ? "-" : n.toLocaleString());
+  // true if a fee record was paid on the chosen date
+  const paidOnDay = (r: any) => String(r.paid_date || "").slice(0, 10) === day;
 
-  // ---------- Classes ----------
+  // ---------- Classes, Sections and Students ----------
   // if the classes table has no campus column, every class is counted
   const classesHaveCampus = classes.some((c) => "campus" in c);
   const scopedClasses = classesHaveCampus ? classes.filter(inCampus) : classes;
@@ -212,35 +227,41 @@ export default function Dashboard() {
   const totalSections = new Set(
     scopedClasses.map((c) => gradeKey(c.grade) + "|" + norm(c.section)).filter((k) => !k.startsWith("|"))
   ).size;
+  // students who passed out or are inactive are not counted
+  const totalStudents = students.filter((s) => inCampus(s) && !["passed out", "inactive"].includes(norm(s.status))).length;
 
-  // ---------- Total expenses (from the Ledger) ----------
-  const totalExpenses = ledger.filter((e) => norm(e.type) === "expense" && inCampus(e)).reduce((s, e) => s + num(e.amount), 0);
+  // ---------- Total expenses of the chosen date (from the Ledger) ----------
+  const totalExpenses = ledger
+    .filter((e) => norm(e.type) === "expense" && inCampus(e) && String(e.entry_date || "").slice(0, 10) === day)
+    .reduce((s, e) => s + num(e.amount), 0);
 
-  // ---------- Attendance (month-wise, combobox inside the card) ----------
-  const todayIso = now ? toISO(now) : "";
+  // ---------- Attendance (the chosen date, or a month chosen inside the card) ----------
   const attOf = (type: string) =>
     attendance.filter((r) => inCampus(r) && (r.person_type || "student") === type && String(r.date) <= todayIso);
   const studentAtt = attOf("student");
   const teacherAtt = attOf("teacher");
 
-  // ---------- Total fee collection (campus-wise) ----------
-  const totalCollected = fees.filter(inCampus).reduce((s, r) => s + num(r.paid_amount), 0);
+  // ---------- Total fee collection of the chosen date (campus-wise) ----------
+  const totalCollected = fees.filter((r) => inCampus(r) && paidOnDay(r)).reduce((s, r) => s + num(r.paid_amount), 0);
   const campusCollection = campusList
     .filter((c) => !campus || norm(c.name) === norm(campus))
     .map((c) => ({
       name: c.name,
-      amount: fees.filter((r) => norm(r.campus) === norm(c.name)).reduce((s, r) => s + num(r.paid_amount), 0),
+      amount: fees.filter((r) => norm(r.campus) === norm(c.name) && paidOnDay(r)).reduce((s, r) => s + num(r.paid_amount), 0),
     }));
   const maxCampus = Math.max(1, ...campusCollection.map((c) => c.amount));
 
   // ---------- Fees ----------
   const cutoff = (() => {
-    if (period === "all" || !now) return "";
+    if (period === "all" || period === "day" || !now) return "";
     const d = new Date(now);
     d.setMonth(d.getMonth() - Number(period));
     return toISO(d);
   })();
-  const periodFees = fees.filter((r) => inCampus(r) && (!cutoff || feeDate(r) >= cutoff));
+  const periodFees =
+    period === "day"
+      ? fees.filter((r) => inCampus(r) && paidOnDay(r) && num(r.paid_amount) > 0)
+      : fees.filter((r) => inCampus(r) && (!cutoff || feeDate(r) >= cutoff));
 
   const byType = new Map<string, number>();
   periodFees.forEach((r) => {
@@ -264,7 +285,7 @@ export default function Dashboard() {
     return (ia < 0 ? 999 : ia) - (ib < 0 ? 999 : ib);
   });
 
-  // ---------- Recent activity (real records) ----------
+  // ---------- Recent activity of the chosen date (real records) ----------
   const activity: Activity[] = [];
   const receipts = new Map<string, { name: string; grade: string; total: number; date: string }>();
   fees.filter((r) => inCampus(r) && r.paid_date && num(r.paid_amount) > 0).forEach((r) => {
@@ -289,7 +310,13 @@ export default function Dashboard() {
   teachers.filter(inCampus).forEach((t) =>
     activity.push({ title: "New Teacher Added", name: String(t.name ?? t.full_name ?? t.teacher_name ?? "Teacher"), ts: String(t.created_at || ""), hasTime: true, tag: "Staff", tagColor: "bg-blue-100 text-brand" })
   );
-  const recent = activity.filter((a) => a.ts).sort((a, b) => (a.ts < b.ts ? 1 : -1)).slice(0, 15);
+  // the local date of an activity (a time stamp is converted to the local date, so night entries stay on the right day)
+  const activityDay = (a: Activity) => {
+    if (!a.hasTime) return a.ts.slice(0, 10);
+    const d = new Date(a.ts);
+    return isNaN(d.getTime()) ? "" : toISO(d);
+  };
+  const recent = activity.filter((a) => a.ts && activityDay(a) === day).sort((a, b) => (a.ts < b.ts ? 1 : -1)).slice(0, 50);
   const fmtWhen = (a: Activity) => {
     const d = new Date(a.hasTime ? a.ts : a.ts + "T12:00:00");
     if (isNaN(d.getTime())) return "";
@@ -306,10 +333,32 @@ export default function Dashboard() {
           <p className="text-xs text-slate-700">Here&apos;s what&apos;s happening at Muslim Model High School Pattoki.</p>
         </div>
         <div className="flex shrink-0 items-center gap-3">
-          <div className={field + " flex items-center gap-1 bg-white"}>
-            <Calendar className="size-3.5 text-slate-700" />
-            {now ? now.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" }) : ""}
-          </div>
+          {/* date button: choose a date and the whole dashboard shows the data of that date */}
+          <label className="relative flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-medium text-navy hover:bg-blue-50">
+            <Calendar className="size-3.5 text-brand" />
+            <span>{dayLabel}{isToday ? " (Today)" : ""}</span>
+            <ChevronDown className="size-3.5 text-slate-700" />
+            <input
+              type="date"
+              aria-label="Select date"
+              value={day}
+              max={todayIso}
+              onChange={(e) => setDateSel(e.target.value)}
+              onClick={(e) => {
+                try {
+                  (e.currentTarget as any).showPicker?.();
+                } catch {
+                  /* the browser does not support showPicker, the normal date field still works */
+                }
+              }}
+              className="absolute inset-0 size-full cursor-pointer opacity-0"
+            />
+          </label>
+          {!isToday && (
+            <button type="button" onClick={() => setDateSel("")} className="rounded-lg border border-brand px-2 py-1.5 text-xs font-medium text-brand hover:bg-blue-50">
+              Today
+            </button>
+          )}
           {/* every user gets the dropdown; a campus user starts on their own campus */}
           <label className="flex items-center gap-1 rounded-lg border border-violet-600 bg-violet-600 px-2 py-1.5 text-xs font-medium text-white">
             <Building2 className="size-3.5 text-white" />
@@ -347,14 +396,14 @@ export default function Dashboard() {
 
       {/* One grid, so the cards of each row always have the same height */}
       <section className="grid grid-cols-[1fr_1fr_0.75fr] gap-3">
-        {/* Row 1, left: Total Fee Collection */}
+        {/* Row 1, left: Total Fee Collection of the chosen date */}
         <Link href={ROUTES.fees} className={clickCard + " col-start-1 row-start-1 flex h-full flex-col justify-center"}>
           <div className="flex items-center gap-3">
             <div className="grid size-14 shrink-0 place-items-center rounded-full bg-pink-100"><Wallet className="size-6 text-red-500" /></div>
             <div className="min-w-0">
               <h3 className="text-base font-semibold text-navy">Total Fee Collection</h3>
               <div className="text-3xl font-bold text-navy">{loading ? "-" : money(totalCollected)}</div>
-              <p className="text-[0.65rem] text-slate-700">Fees collected so far - {campus || "All campuses"}</p>
+              <p className="text-[0.65rem] text-slate-700">Fees collected {isToday ? "today" : "on " + dayShort} - {campus || "All campuses"}</p>
             </div>
           </div>
           {/* the campus-wise bars are only useful when more than one campus is shown */}
@@ -375,13 +424,13 @@ export default function Dashboard() {
           )}
         </Link>
 
-        {/* Row 1, middle: Total Classes & Sections */}
+        {/* Row 1, middle: Total Classes, Sections & Students */}
         <Link href={ROUTES.classes} className={clickCard + " col-start-2 row-start-1 flex h-full flex-col justify-center"}>
           <div className="mb-3 flex items-center gap-3">
             <div className="grid size-12 shrink-0 place-items-center rounded-full bg-violet-100"><User className="size-5 text-violet-600" /></div>
-            <h3 className="text-base font-semibold text-navy">Total Classes &amp; Sections</h3>
+            <h3 className="text-base font-semibold text-navy">Classes, Sections &amp; Students</h3>
           </div>
-          <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 rounded-xl bg-blue-50 p-3 text-center">
+          <div className="grid grid-cols-[1fr_auto_1fr_auto_1fr] items-center gap-2 rounded-xl bg-blue-50 p-3 text-center">
             <div>
               <h4 className="text-xs font-semibold text-navy">Total Classes</h4>
               <div className="text-2xl font-bold text-navy">{show(totalClasses)}</div>
@@ -390,6 +439,11 @@ export default function Dashboard() {
             <div>
               <h4 className="text-xs font-semibold text-navy">Total Sections</h4>
               <div className="text-2xl font-bold text-navy">{show(totalSections)}</div>
+            </div>
+            <div className="h-10 w-px bg-slate-300" />
+            <div>
+              <h4 className="text-xs font-semibold text-navy">Total Students</h4>
+              <div className="text-2xl font-bold text-navy">{show(totalStudents)}</div>
             </div>
           </div>
         </Link>
@@ -425,9 +479,10 @@ export default function Dashboard() {
             </div>
 
             <div className={card + " flex min-h-0 flex-1 flex-col"}>
-              <h3 className="mb-2 shrink-0 text-base font-semibold text-navy">Recent Activity</h3>
+              <h3 className="shrink-0 text-base font-semibold text-navy">Recent Activity</h3>
+              <p className="mb-2 shrink-0 text-[0.65rem] text-slate-700">{isToday ? "Today" : dayShort}</p>
               <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-                {!loading && recent.length === 0 && <p className="py-4 text-center text-xs text-slate-700">No recent activity yet.</p>}
+                {!loading && recent.length === 0 && <p className="py-4 text-center text-xs text-slate-700">No activity on this date.</p>}
                 {recent.map((a, i) => (
                   <div key={i} className="flex items-start justify-between gap-2 border-b border-slate-100 py-2 text-xs last:border-0">
                     <div>
@@ -449,7 +504,7 @@ export default function Dashboard() {
         <Link href={ROUTES.fees} className={clickCard + " col-start-1 row-start-2 flex h-full flex-col justify-center"}>
           <h3 className="mb-2 flex items-center gap-2 text-base font-semibold text-navy"><GraduationCap className="size-4 text-brand" /> Collection by Fee Type</h3>
           {!loading && typeList.length === 0 ? (
-            <p className="py-8 text-center text-xs text-slate-700">No fees were collected in this period.</p>
+            <p className="py-8 text-center text-xs text-slate-700">{period === "day" ? "No fees were collected on this date." : "No fees were collected in this period."}</p>
           ) : (
             <div className="flex items-center justify-around">
               <Donut parts={typeList.map(([, v], i) => [v, FEE_COLORS[i % FEE_COLORS.length]] as [number, string])}>
@@ -468,22 +523,22 @@ export default function Dashboard() {
           )}
         </Link>
         <div className="col-start-2 row-start-2">
-          <AttendanceCard title="Student Attendance" icon={<Calendar className="size-4 text-brand" />} rows={studentAtt} today={todayIso} loading={loading} href={ROUTES.studentAttendance} />
+          <AttendanceCard title="Student Attendance" icon={<Calendar className="size-4 text-brand" />} rows={studentAtt} today={todayIso} day={day} loading={loading} href={ROUTES.studentAttendance} />
         </div>
 
-        {/* Row 3: Total Expenses | Teacher Attendance */}
+        {/* Row 3: Total Expenses of the chosen date | Teacher Attendance */}
         <Link href={ROUTES.expenses} className={clickCard + " col-start-1 row-start-3 flex h-full flex-col justify-center"}>
           <h3 className="mb-3 flex items-center gap-2 text-base font-semibold text-navy"><Receipt className="size-4 text-brand" /> Total Expenses</h3>
           <div className="flex items-center gap-4">
             <div className="grid size-16 shrink-0 place-items-center rounded-full bg-red-100"><Receipt className="size-7 text-red-500" /></div>
             <div>
               <div className="text-3xl font-bold text-navy">{loading ? "-" : money(totalExpenses)}</div>
-              <span className="text-xs text-slate-700">From the Ledger</span>
+              <span className="text-xs text-slate-700">From the Ledger - {isToday ? "today" : dayShort}</span>
             </div>
           </div>
         </Link>
         <div className="col-start-2 row-start-3">
-          <AttendanceCard title="Teacher Attendance" icon={<User className="size-4 text-brand" />} rows={teacherAtt} today={todayIso} loading={loading} href={ROUTES.teacherAttendance} />
+          <AttendanceCard title="Teacher Attendance" icon={<User className="size-4 text-brand" />} rows={teacherAtt} today={todayIso} day={day} loading={loading} href={ROUTES.teacherAttendance} />
         </div>
 
         {/* Row 4: Class-wise Fee Collection (under the first two columns) */}
@@ -500,7 +555,7 @@ export default function Dashboard() {
             </thead>
             <tbody>
               {loading && <tr><td colSpan={5} className="p-3 text-center text-slate-700">Loading...</td></tr>}
-              {!loading && classFees.length === 0 && <tr><td colSpan={5} className="p-3 text-center text-slate-700">No fee records in this period.</td></tr>}
+              {!loading && classFees.length === 0 && <tr><td colSpan={5} className="p-3 text-center text-slate-700">{period === "day" ? "No fees were collected on this date." : "No fee records in this period."}</td></tr>}
               {classFees.map(([cls, v]) => {
                 const p = pctOf(v.paid, v.total);
                 return (
