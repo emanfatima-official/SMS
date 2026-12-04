@@ -34,7 +34,7 @@ const field = "rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs o
 const btn = "flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-brand hover:bg-blue-50";
 
 const EDIT_WINDOW_MS = 60 * 60 * 1000; // edit sirf 1 ghanta
-const CAMPUSES = ["Bader Colony Campus", "Mega Road Campus", "Abbas Park Campus"];
+const CAMPUSES = ["Badar Colony Campus", "Mega Road Campus", "Abbas Park Campus"];
 const STATUSES = ["Pending", "Approved", "Rejected"];
 
 // Fields shown in the Edit window. "always" fields are always shown,

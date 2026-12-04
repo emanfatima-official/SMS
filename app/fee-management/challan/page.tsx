@@ -124,6 +124,8 @@ function challanNo(id: string) {
 const pendingOf = (r: any) => Math.max(0, Number(r.amount || 0) - Number(r.paid_amount || 0));
 // only the monthly fee is shown on this challan (a fee type of "Monthly Fee" or "Tuition Fee")
 const isMonthly = (r: any) => /monthly|tuition/i.test(String(r.fee_type ?? ""));
+// the month of a fee record, like "2026-12"
+const monthKey = (r: any) => String(r.period || r.due_date || "").slice(0, 7);
 const nameOf = (s: any) => String(s?.name ?? s?.full_name ?? s?.student_name ?? "Unnamed student");
 const fatherOf = (s: any) => String(s?.father_name ?? s?.father ?? "");
 const rollOf = (s: any) => String(s?.roll_number ?? s?.roll_no ?? "");
@@ -388,8 +390,10 @@ function buildBulk(list: any[], fees: any[], dueOverride: string) {
       ...(byId.get(String(s.id ?? "")) || []),
       ...(byName.get(nameOf(s).trim().toLowerCase()) || []).filter((r) => !r.roll_no || sameText(r.roll_no, rollOf(s))),
     ];
-    const total = rows.reduce((t, r) => t + pendingOf(r), 0);
-    if (total <= 0) {
+       const total = rows.reduce((t, r) => t + pendingOf(r), 0);
+    // a challan is made only if the fee of THIS month is still pending
+    const curMonth = toISO(new Date()).slice(0, 7);
+    if (total <= 0 || !rows.some((r) => monthKey(r) === curMonth)) {
       skipped++;
       return;
     }
@@ -498,7 +502,9 @@ export default function GenerateChallan() {
           (!r.student_id && sameText(r.student_name, nameOf(student)) && (!r.roll_no || sameText(r.roll_no, rollOf(student))))
       )
     : [];
-  const usable = studentFees.filter((r) => pendingOf(r) > 0 && isMonthly(r));
+    const usable = studentFees.filter((r) => pendingOf(r) > 0 && isMonthly(r));
+  // the fee of this month must be pending, otherwise no challan is made
+  const thisMonthPending = usable.some((r) => monthKey(r) === toISO(new Date()).slice(0, 7));
 
   const headMap = new Map<string, number>();
   usable.forEach((r) => {
@@ -530,7 +536,8 @@ export default function GenerateChallan() {
 
   async function printChallan() {
     if (!student) return alert("Please select a student first.");
-    if (heads.length === 0) return alert("This student has no pending monthly fee.");
+        if (heads.length === 0) return alert("This student has no pending monthly fee.");
+    if (!thisMonthPending) return alert("The fee of this month is already paid, so no challan is generated.");
     // every print takes a new number from the database counter
     try {
       setIssuedNo((await reserveChallanNumbers(1))[0]);
@@ -602,7 +609,7 @@ export default function GenerateChallan() {
     setBkMsg(
       items.length === 0
         ? `No pending monthly fee found for ${list.length} student(s), so nothing was printed.`
-        : `${items.length} challan(s) sent to print.` + (skipped ? ` ${skipped} student(s) skipped: no pending monthly fee.` : "")
+        : `${items.length} challan(s) sent to print.` + (skipped ? ` ${skipped} student(s) skipped: fee of this month is already paid.` : "")
     );
     setBkItems(items);
   }
@@ -846,8 +853,14 @@ export default function GenerateChallan() {
             </p>
           )}
 
+                    {heads.length > 0 && !thisMonthPending && (
+            <p className="rounded-lg bg-amber-50 px-4 py-3 text-xs text-amber-800">
+              The fee of this month is already paid, so no challan is generated for this month.
+            </p>
+          )}
+
           {/* Challan copies */}
-          {info && <VoucherCopies id="challan-print" d={info} copies={copies} school={school} session={session} />}
+          {info && thisMonthPending && <VoucherCopies id="challan-print" d={info} copies={copies} school={school} session={session} />}
         </>
       )}
 

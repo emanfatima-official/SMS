@@ -1,14 +1,15 @@
 "use client";
 import { useState } from "react";
 import { useSchoolInfo } from "@/components/useSchoolInfo";
+import { CAMPUS_CONTACTS } from "@/components/FeeVoucher";
 
 // The school logo. Put the logo file in the project's "public" folder and write its name here
-// (for example "/logo.png" for public/logo.png). If the file is not found, the MMHS circle is shown instead.
+// (for example "images/logo.png" for public/logo.png). If the file is not found, the MMHS circle is shown instead.
 const LOGO_SRC = "/images/logo.png";
 
 // The campus phone numbers printed at the top of every challan (one line)
 const CAMPUS_PHONES = [
-  { name: "Bader Colony", phone: "0306-2738938" },
+  { name: "Badar Colony", phone: "0306-2738938" },
   { name: "Abbas Park", phone: "0301-4508431" },
   { name: "Mega Road", phone: "0301-6452054" },
 ];
@@ -183,7 +184,7 @@ export default function ChallanSheet({ data, copies = 3, hideRoll = false }: { d
                   )}
                   <div>
                     <b className="block text-sm text-navy">{school.school_name}</b>
-                    {data.campusLabel && <i className="block text-[0.7rem] text-brand">{data.campusLabel}</i>}
+                    {data.campusLabel && <i className="block text-[0.7rem] text-brand">{data.campusLabel.replace(/bader/gi, "Badar")}</i>}
                     {school.tagline && <i className="block text-[0.65rem] text-brand">{school.tagline}</i>}
                   </div>
                 </div>
@@ -265,6 +266,16 @@ export default function ChallanSheet({ data, copies = 3, hideRoll = false }: { d
               <div className="mt-2 flex flex-col items-center">
                 <Barcode value={data.no} />
                 <b className="text-[0.7rem] text-navy">{data.no}</b>
+              </div>
+
+              {/* the JazzCash / Raast ID of every campus */}
+              <div className="mt-2 grid rounded border border-slate-300 text-center text-black" style={{ gridTemplateColumns: `repeat(${CAMPUS_CONTACTS.length}, 1fr)`, fontSize: copies >= 3 ? "0.5rem" : "0.58rem", lineHeight: 1.25 }}>
+                {CAMPUS_CONTACTS.map((k, i) => (
+                  <div key={k.name} className={"px-1 py-0.5 " + (i ? "border-l border-slate-300" : "")}>
+                    <div><b>{k.name}:</b> {k.phone}</div>
+                    <div>{[k.method, k.person].filter(Boolean).join(" - ")}</div>
+                  </div>
+                ))}
               </div>
 
               <div className="mt-2 flex items-end justify-between gap-3">
