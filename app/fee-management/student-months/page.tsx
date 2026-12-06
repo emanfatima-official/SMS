@@ -21,6 +21,8 @@ const monthLabel = (p: string) => {
 };
 const num = (v: unknown) => Number(v) || 0;
 const money = (n: number) => "Rs. " + Math.round(n).toLocaleString("en-US");
+// like "Seven - B"
+const classText = (s: any) => [s?.grade, s?.section].filter(Boolean).join(" - ") || "-";
 
 type MonthState = "paid" | "partial" | "pending" | "upcoming" | "none";
 const badge: Record<MonthState, string> = {
@@ -57,8 +59,8 @@ export default function StudentFeeMonths() {
       setSearching(true);
       let req = supabase
         .from("students")
-        .select("id,name,father_name,grade,section,campus,status,registration_number,roll_number,monthly_fee")
-        .or(`name.ilike.%${q}%,father_name.ilike.%${q}%,registration_number.ilike.%${q}%,roll_number.ilike.%${q}%`)
+        .select("id,name,father_name,grade,section,campus,status,registration_number,monthly_fee,is_free")
+        .or(`name.ilike.%${q}%,father_name.ilike.%${q}%,registration_number.ilike.%${q}%`)
         .order("name")
         .limit(15);
       if (!isAdmin) req = req.ilike("campus", myCampus);
@@ -79,6 +81,12 @@ export default function StudentFeeMonths() {
     setStudent(s);
     setResults([]);
     setQuery("");
+       // a Free student has no fees: nothing is loaded
+    if (s.is_free) {
+      setFees([]);
+      setError("");
+      return;
+    }
     setLoadingFees(true);
     setError("");
     const { data, error: err } = await supabase
@@ -128,7 +136,7 @@ export default function StudentFeeMonths() {
           <Search className="size-4 text-brand" />
           <input
             className="w-full bg-transparent outline-none"
-            placeholder="Search by name, father name, student ID or roll no..."
+            placeholder="Search by name, father name or student ID..."
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
@@ -145,12 +153,11 @@ export default function StudentFeeMonths() {
               >
                 <span>
                   <b className="text-navy">{s.name}</b>
-                  <span className="block text-muted">
-                    {s.father_name || "-"} | {s.grade}
-                    {s.section ? " - " + s.section : ""}
+                  <span className="block font-normal text-muted">
+                    {s.father_name || "-"} | <b className="font-bold text-navy">{classText(s)}</b>
                   </span>
                 </span>
-                <span className="text-right text-muted">
+                <span className="text-right font-normal text-muted">
                   {s.registration_number}
                   <span className="block">{s.campus}</span>
                 </span>
@@ -162,7 +169,26 @@ export default function StudentFeeMonths() {
 
       {error && <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700">{error}</div>}
 
-      {student && (
+      {student?.is_free && (
+        <div className={card}>
+          <div className="flex items-center gap-2">
+            <h2 className="text-lg font-semibold text-navy">{student.name}</h2>
+            <span className="rounded-full bg-violet-100 px-2.5 py-0.5 text-xs text-violet-700">Free</span>
+          </div>
+          <p className="text-xs font-normal text-muted">
+            Father: {student.father_name || "-"} | Student ID: {student.registration_number || "-"}
+          </p>
+          <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted">
+            <span className="rounded-md bg-blue-50 px-2 py-0.5 text-sm font-bold text-navy">Class: {classText(student)}</span>
+            <span className="font-normal">{student.campus}</span>
+          </p>
+          <div className="mt-4 rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-center text-base font-semibold text-emerald-700">
+            Free student, has no fees.
+          </div>
+        </div>
+      )}
+
+      {student && !student.is_free && (
         <>
           <div className={card + " flex flex-wrap items-center justify-between gap-3"}>
             <div>
@@ -172,12 +198,13 @@ export default function StudentFeeMonths() {
                   {student.status}
                 </span>
               </div>
-              <p className="text-xs text-muted">
-                Father: {student.father_name || "-"} | Class: {student.grade}
-                {student.section ? " - " + student.section : ""} | {student.campus}
+              {/* father name first, then the student ID. The class is bold and stands out. */}
+              <p className="text-xs font-normal text-muted">
+                Father: {student.father_name || "-"} | Student ID: {student.registration_number || "-"}
               </p>
-              <p className="text-xs text-muted">
-                Student ID: {student.registration_number || "-"} | Roll No: {student.roll_number || "-"}
+              <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted">
+                <span className="rounded-md bg-blue-50 px-2 py-0.5 text-sm font-bold text-navy">Class: {classText(student)}</span>
+                <span className="font-normal">{student.campus}</span>
               </p>
             </div>
             <div className="text-right">

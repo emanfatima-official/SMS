@@ -20,7 +20,10 @@ const ANNUAL_NAMES = ["annual charges", "examination fee"];
 
 // Generates fees automatically based on the student's grade. Returns how many new rows were created.
 export async function ensureFees(student: any): Promise<number> {
-  if (!student?.id) return 0;
+    if (!student?.id) return 0;
+  // a Free student has no fees: nothing is ever created for him or her
+  const { data: me } = await supabase.from("students").select("is_free").eq("id", student.id).maybeSingle();
+  if (me?.is_free) return 0;
   const status = String(student.status ?? "").toLowerCase();
   if (status === "passed out" || status === "inactive") return 0;
 

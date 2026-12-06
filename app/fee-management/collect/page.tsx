@@ -20,8 +20,9 @@ const card = "rounded-xl bg-white p-4 shadow-sm";
 const box = "flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-navy";
 const input = "rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs outline-none";
 const METHODS = ["Cash", "Bank Transfer", "EasyPaisa", "JazzCash", "Other"];
-const FEE_COLS = "id,student_id,student_name,grade,roll_no,campus,fee_type,period,amount,paid_amount,status,method,due_date,paid_date,receipt_no,created_at";
-const STUDENT_COLS = "id,name,father_name,father,grade,section,roll_no,roll_number,campus,class_name,status,registration_number";
+// NOTE: the "remarks" column must exist in the student_fees table (see the SQL that comes with this file)
+const FEE_COLS = "id,student_id,student_name,grade,roll_no,campus,fee_type,period,amount,paid_amount,status,method,due_date,paid_date,receipt_no,remarks,created_at";
+const STUDENT_COLS = "id,name,father_name,father,grade,section,roll_no,roll_number,campus,class_name,status,registration_number,is_free";
 const SHOW_LIMIT = 100;
 
 function sameText(a: unknown, b: unknown) {
@@ -86,10 +87,68 @@ function monthLabel(r: any) {
   const d = new Date(ym + "-01T12:00:00");
   return isNaN(d.getTime()) ? "Monthly Fee" : d.toLocaleDateString("en-GB", { month: "short", year: "numeric" });
 }
-// name shown for a fee row
+// name shown for a fee row on the challan: "Monthly Fee - Dec 2026"
 function feeLabel(r: any) {
   return isMonthly(r) ? `Monthly Fee - ${monthLabel(r)}` : String(r.fee_type || "Fee");
 }
+// name shown in the fee table: only the month for a monthly fee (like "Dec 2026"), otherwise the fee type
+function rowName(r: any) {
+  return isMonthly(r) ? monthLabel(r) : String(r.fee_type || "Fee");
+}
+
+// ---------- the heads printed on the challan ----------
+// When MORE than this many months are paid together, they are printed as ONE row (like "Jun - Dec 2026")
+const COMPACT_AFTER = 6;
+const MON_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+function nextYm(ym: string) {
+  const y = Number(ym.slice(0, 4));
+  const m = Number(ym.slice(5, 7));
+  return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, "0")}`;
+}
+// ["2026-06","2026-07","2026-08"] -> "Jun - Aug 2026". Months that are not next to each other are written as separate parts.
+function monthRangeText(yms: string[]) {
+  const runs: string[][] = [];
+  yms.forEach((ym) => {
+    const last = runs[runs.length - 1];
+    if (last && nextYm(last[last.length - 1]) === ym) last.push(ym);
+    else runs.push([ym]);
+  });
+  return runs
+    .map((run) => {
+      const aY = Number(run[0].slice(0, 4));
+      const aM = Number(run[0].slice(5, 7));
+      const bY = Number(run[run.length - 1].slice(0, 4));
+      const bM = Number(run[run.length - 1].slice(5, 7));
+      if (run.length === 1) return `${MON_SHORT[aM - 1]} ${aY}`;
+      if (aY === bY) return `${MON_SHORT[aM - 1]} - ${MON_SHORT[bM - 1]} ${bY}`;
+      return `${MON_SHORT[aM - 1]} ${aY} - ${MON_SHORT[bM - 1]} ${bY}`;
+    })
+    .join(", ");
+}
+function challanHeads(rows: { row: any; amount: number }[]) {
+  const monthly = rows.filter((x) => isMonthly(x.row));
+  const validMonths = monthly.every((x) => /^\d{4}-\d{2}$/.test(monthKey(x.row)));
+  // few months (or an unreadable month): one row per fee, as before
+  if (monthly.length <= COMPACT_AFTER || !validMonths) {
+    return rows.map((x) => ({ name: feeLabel(x.row), amount: x.amount }));
+  }
+  const yms = Array.from(new Set(monthly.map((x) => monthKey(x.row)))).sort();
+  const monthlyTotal = monthly.reduce((t, x) => t + x.amount, 0);
+  const out: { name: string; amount: number }[] = [];
+  let added = false;
+  rows.forEach((x) => {
+    if (isMonthly(x.row)) {
+      if (!added) {
+        out.push({ name: `Monthly Fee (${monthRangeText(yms)})`, amount: monthlyTotal });
+        added = true;
+      }
+    } else {
+      out.push({ name: feeLabel(x.row), amount: x.amount });
+    }
+  });
+  return out;
+}
+
 // Registration Fee first, then Monthly Fee, then Annual Charges
 function typeRank(r: any) {
   if (/registration/i.test(String(r.fee_type ?? ""))) return 0;
@@ -198,6 +257,9 @@ export default function CollectFee() {
   const [feeEdits, setFeeEdits] = useState<Record<string, number>>({});
   const [editRowId, setEditRowId] = useState("");
   const [editVal, setEditVal] = useState("");
+  // remarks the clerk writes against a fee. They are saved on the fee record together with the payment.
+  const [remarks, setRemarks] = useState<Record<string, string>>({});
+  const remarkValue = (r: any) => remarks[String(r.id)] ?? String(r.remarks ?? "");
   // edit the name and father name of the student
   const [studentEditOpen, setStudentEditOpen] = useState(false);
   const [editName, setEditName] = useState("");
@@ -351,12 +413,19 @@ export default function CollectFee() {
     setExtraMonths([]);
     setSkipIds([]);
     setFeeEdits({});
+    setRemarks({});
     setEditRowId("");
     setStudentEditOpen(false);
     setPayDate(toISO(new Date()));
     setAddMon("");
     setTxnId("");
     setShowAllFees(isNewAdmissionStudent(s));
+        // a Free student has no fees at all: no fee record is created or loaded
+    if (s.is_free) {
+      setFees([]);
+      setFeesLoading(false);
+      return;
+    }
     // new fee records are created only for the user's own campus (another campus can only be collected)
     if (ownsStudent(s)) await ensureFees(s);
     const [rows, , sf] = await Promise.all([loadFees(s), loadStructure(s), loadStudentFee(s)]);
@@ -500,7 +569,8 @@ export default function CollectFee() {
       fatherName: fatherOf(st),
       campusLabel: String(st.campus ?? ""),
       dueDate: String(rows[0].row.due_date || today).slice(0, 10),
-      heads: rows.map((x) => ({ name: feeLabel(x.row), amount: x.amount })),
+      // more than 6 months are printed as one row, like "Monthly Fee (Jun - Dec 2026)"
+      heads: challanHeads(rows),
       total,
       special: isSpecial(category) ? { category, concession: Number(st.concession) || SPECIAL_DISCOUNT } : null,
       balance: split.remaining > 0 ? split.remaining : undefined,
@@ -546,6 +616,10 @@ export default function CollectFee() {
     let { voucherNo } = draft;
     let rowsToPay = draft.rows;
     const no = "FT-" + Date.now().toString().slice(-7);
+
+    // the remarks written by the clerk (same order as the fees that are paid now)
+    const remarkTexts = rowsToPay.map((x) => remarkValue(x.row).trim());
+    const oldRemarks = rowsToPay.map((x) => String(x.row.remarks ?? "").trim());
 
     // 1) a fee amount that was edited on this screen (a discount) is saved first
     for (const x of rowsToPay.filter((r) => !r.row.virtual && feeEdits[String(r.row.id)] != null)) {
@@ -610,6 +684,19 @@ export default function CollectFee() {
       return;
     }
 
+    // 3b) the remarks of the clerk are saved on the fee records
+    for (let i = 0; i < rowsToPay.length; i++) {
+      if (remarkTexts[i] === oldRemarks[i]) continue;
+      const { error: rmErr } = await supabase
+        .from("student_fees")
+        .update({ remarks: remarkTexts[i] || null })
+        .eq("id", rowsToPay[i].row.id);
+      if (rmErr) {
+        setError("Fee was collected, but the remarks could not be saved: " + rmErr.message);
+        break;
+      }
+    }
+
     // read the fees again
     await loadFees(student);
 
@@ -653,12 +740,13 @@ export default function CollectFee() {
       }
     }
 
-    // the edits of the fees that were just paid are done
+    // the edits and remarks of the fees that were just paid are done
     setFeeEdits((prev) => {
       const n = { ...prev };
       draft.rows.forEach((x) => delete n[String(x.row.id)]);
       return n;
     });
+    setRemarks({});
     setDone({ total, approved, remaining });
     setDraft(null);
     setPrintStarted(false);
@@ -736,7 +824,11 @@ export default function CollectFee() {
               >
                 <span className="flex items-center justify-between gap-2">
                   <span className="font-medium text-navy">{nameOf(s)}</span>
-                  <Pill status={statusOfStudent(s)} />
+                                    {s.is_free ? (
+                    <span className="shrink-0 rounded-md bg-violet-100 px-2 py-0.5 text-[0.65rem] font-medium text-violet-700">Free</span>
+                  ) : (
+                    <Pill status={statusOfStudent(s)} />
+                  )}
                 </span>
                 <span className="text-muted">
                   {s.grade || "Class -"}
@@ -752,9 +844,20 @@ export default function CollectFee() {
 
         {/* Fee panel */}
         <div className="flex flex-col gap-3">
-          {!student ? (
+                    {!student || student.is_free ? (
             <div className="rounded-xl bg-white p-12 text-center text-sm text-muted shadow-sm">
-              {loading ? "Loading students..." : "Choose a student from the list to collect a fee."}
+              {student?.is_free ? (
+                <div>
+                  <b className="block text-xl text-navy">{nameOf(student)}</b>
+                  <span className="mt-1 block text-xs text-muted">
+                    Reg No: {student.registration_number || "-"} | {student.grade || "-"}
+                    {student.section ? " - " + student.section : ""} | {student.campus || "-"}
+                  </span>
+                  <span className="mt-4 inline-block rounded-lg bg-emerald-50 px-5 py-3 text-base font-semibold text-emerald-700">
+                    Free student, has no fees.
+                  </span>
+                </div>
+              ) : loading ? "Loading students..." : "Choose a student from the list to collect a fee."}
             </div>
           ) : (
             <>
@@ -867,7 +970,7 @@ export default function CollectFee() {
                         <table className="w-full text-left text-xs">
                           <thead>
                             <tr className="bg-blue-50 text-brand">
-                              {["", "Fee", "Due Date", "Amount", "Paid", "Pending", "Status"].map((h) => <th key={h || "tick"} className="px-2 py-1.5 font-normal">{h}</th>)}
+                              {["", "Fee", "Amount", "Paid", "Pending", "Status", "Remarks"].map((h) => <th key={h || "tick"} className="px-2 py-1.5 font-normal">{h}</th>)}
                             </tr>
                           </thead>
                           <tbody>
@@ -885,7 +988,7 @@ export default function CollectFee() {
                                   ) : null}
                                 </td>
                                 <td className="px-2 py-2">
-                                  {feeLabel(r)}
+                                  {rowName(r)}
                                   {r.virtual && <span className="ml-1 rounded-full bg-violet-100 px-1.5 py-0.5 text-[0.6rem] text-violet-700">Advance</span>}
                                   {r.virtual && !previewing && (
                                     <button
@@ -898,7 +1001,6 @@ export default function CollectFee() {
                                     </button>
                                   )}
                                 </td>
-                                <td className="px-2 py-2">{fmtDate(r.due_date)}</td>
                                 <td className="px-2 py-2">
                                   {editRowId === String(r.id) ? (
                                     <span className="flex items-center gap-1">
@@ -936,6 +1038,20 @@ export default function CollectFee() {
                                 <td className="px-2 py-2">{money(paidOf(r))}</td>
                                 <td className="px-2 py-2">{money(pendingOf(r))}</td>
                                 <td className="px-2 py-2"><span className={"rounded-md px-2 py-0.5 " + statusPill(statusLabel(r))}>{statusLabel(r)}</span></td>
+                                <td className="px-2 py-2">
+                                  {canCollect && pendingOf(r) > 0 && !previewing ? (
+                                    <input
+                                      type="text"
+                                      maxLength={200}
+                                      className={input + " w-40"}
+                                      placeholder="Remarks"
+                                      value={remarkValue(r)}
+                                      onChange={(e) => setRemarks((p) => ({ ...p, [String(r.id)]: e.target.value }))}
+                                    />
+                                  ) : (
+                                    <span className="text-slate-700">{remarkValue(r)}</span>
+                                  )}
+                                </td>
                               </tr>
                             ))}
                           </tbody>

@@ -25,6 +25,9 @@ function fmtDate(s: unknown) {
 }
 const norm = (v: unknown) => String(v ?? "").trim().toLowerCase();
 
+// the columns of the table (Collected At, Method and Transaction ID are not shown here)
+const HEADERS = ["Date", "Receipt No.", "Student", "Student's Campus", "Collected By", "Fee", "Amount"];
+
 export default function FeeCollections() {
   const [rows, setRows] = useState<CollectionRow[]>([]);
   const [loading, setLoading] = useState(true);
@@ -131,18 +134,18 @@ export default function FeeCollections() {
         <table className="w-full text-left text-xs">
           <thead className="bg-blue-50">
             <tr>
-              {["Date", "Receipt No.", "Student", "Student's Campus", "Collected At", "Collected By", "Fee", "Method", "Transaction ID", "Amount"].map((h) => (
-                <th key={h} className="px-2 py-2 font-normal text-brand">{h}</th>
+              {HEADERS.map((h) => (
+                <th key={h} className="whitespace-nowrap px-3 py-2 font-normal text-brand">{h}</th>
               ))}
             </tr>
           </thead>
           <tbody>
             {loading && (
-              <tr><td colSpan={10} className="p-5 text-center text-muted">Loading...</td></tr>
+              <tr><td colSpan={HEADERS.length} className="p-5 text-center text-muted">Loading...</td></tr>
             )}
             {!loading && filtered.length === 0 && (
               <tr>
-                <td colSpan={10} className="p-5 text-center text-muted">
+                <td colSpan={HEADERS.length} className="p-5 text-center text-muted">
                   {rows.length === 0
                     ? "No fee collections recorded yet. Fees collected before this list was added are not shown."
                     : "No records match these filters."}
@@ -150,26 +153,24 @@ export default function FeeCollections() {
               </tr>
             )}
             {visible.map((r) => {
+              // the fee was collected at a campus other than the student's own campus
               const otherCampus =
                 !!r.collected_campus && !!r.student_campus && r.collected_campus !== ADMIN_COLLECTED_AT && norm(r.collected_campus) !== norm(r.student_campus);
               return (
                 <tr key={r.id} className="border-b border-slate-100">
-                  <td className="px-2 py-2 text-navy">{fmtDate(r.paid_date)}</td>
-                  <td className="px-2 py-2 text-brand">{r.receipt_no || "-"}</td>
-                  <td className="px-2 py-2 text-navy">
+                  <td className="whitespace-nowrap px-3 py-3 text-navy">{fmtDate(r.paid_date)}</td>
+                  <td className="whitespace-nowrap px-3 py-3 text-brand">{r.receipt_no || "-"}</td>
+                  <td className="whitespace-nowrap px-3 py-3 text-navy">
                     {r.student_name || "-"}
                     <span className="block text-[0.65rem] text-muted">{r.grade || ""}</span>
                   </td>
-                  <td className="px-2 py-2 text-brand">{r.student_campus || "-"}</td>
-                  <td className="px-2 py-2 text-brand">
-                    {r.collected_campus || "-"}
-                    {otherCampus && <span className="ml-1 rounded-md bg-amber-100 px-1.5 py-0.5 text-[0.6rem] text-amber-700">Other campus</span>}
+                  <td className="whitespace-nowrap px-3 py-3 text-brand">{r.student_campus || "-"}</td>
+                  <td className="whitespace-nowrap px-3 py-3 text-navy">
+                    {r.collected_by_name || "-"}
+                    {otherCampus && <span className="mt-0.5 block w-fit rounded-md bg-amber-100 px-1.5 py-0.5 text-[0.6rem] text-amber-700">Collected at {r.collected_campus}</span>}
                   </td>
-                  <td className="px-2 py-2 text-navy">{r.collected_by_name || "-"}</td>
-                  <td className="px-2 py-2 text-brand">{r.fee_heads || "-"}</td>
-                  <td className="px-2 py-2 text-brand">{r.method || "-"}</td>
-                  <td className="px-2 py-2 text-brand">{r.transaction_id || "-"}</td>
-                  <td className="px-2 py-2 font-medium text-navy">{money(Number(r.amount) || 0)}</td>
+                  <td className="px-3 py-3 text-brand">{r.fee_heads || "-"}</td>
+                  <td className="whitespace-nowrap px-3 py-3 font-medium text-navy">{money(Number(r.amount) || 0)}</td>
                 </tr>
               );
             })}

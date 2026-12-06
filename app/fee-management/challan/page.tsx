@@ -3,7 +3,7 @@
 
 import { useState, useEffect } from "react";
 import Link from "next/link";
-import { ArrowLeft, FileText, Search, Printer, User, Building2, ChevronDown, Calendar } from "lucide-react";
+import { ArrowLeft, FileText, Search, Printer, User, Users, Building2, ChevronDown, Calendar } from "lucide-react";
 import { supabase } from "@/components/supabaseClient";
 import { GRADES, normGrade } from "@/components/gradeData";
 import { campuses } from "@/components/campusData";
@@ -17,166 +17,29 @@ import { reserveChallanNumbers } from "@/components/challanNumbers";
 
 const TEMPLATES = ["School Fee Challan", "Tuition Fee Challan"];
 
-const COPIES = [
-  {
-    title: "Copy 1 - Student Copy",
-    head: "Instructions for Student:",
-    border: "#93c5fd",
-    bg: "#dbeafe",
-    notes: ["Accept this challan with the total amount.", "Do not write anything on the challan.", "Keep the bank's receipt as proof of payment."],
-  },
-  {
-    title: "Copy 2 - Student Copy",
-    head: "Instructions for Student:",
-    border: "#86efac",
-    bg: "#dcfce7",
-    notes: ["Keep this copy for your record.", "Do not lose this challan.", "Payment confirmation will be updated after bank verification."],
-  },
-  {
-    title: "Copy 3 - School Copy",
-    head: "Instructions for School:",
-    border: "#c4b5fd",
-    bg: "#ede9fe",
-    notes: ["Keep this copy for school records.", "Attach with student's payment file.", "Verify and update payment status in system."],
-  },
-];
-
-// Code 39 patterns: n = narrow, w = wide (bar, space, bar, ...)
-const C39: Record<string, string> = {
-  "0": "nnnwwnwnn", "1": "wnnwnnnnw", "2": "nnwwnnnnw", "3": "wnwwnnnnn", "4": "nnnwwnnnw",
-  "5": "wnnwwnnnn", "6": "nnwwwnnnn", "7": "nnnwnnwnw", "8": "wnnwnnwnn", "9": "nnwwnnwnn",
-  A: "wnnnnwnnw", B: "nnwnnwnnw", C: "wnwnnwnnn", D: "nnnnwwnnw", E: "wnnnwwnnn", F: "nnwnwwnnn",
-  G: "nnnnnwwnw", H: "wnnnnwwnn", I: "nnwnnwwnn", J: "nnnnwwwnn", K: "wnnnnnnww", L: "nnwnnnnww",
-  M: "wnwnnnnwn", N: "nnnnwnnww", O: "wnnnwnnwn", P: "nnwnwnnwn", Q: "nnnnnnwww", R: "wnnnnnwwn",
-  S: "nnwnnnwwn", T: "nnnnwnwwn", U: "wwnnnnnnw", V: "nwwnnnnnw", W: "wwwnnnnnn", X: "nwnnwnnnw",
-  Y: "wwnnwnnnn", Z: "nwwnwnnnn", "*": "nwnnwnwnn",
-};
-
-function Barcode({ value }: { value: string }) {
-  const text = "*" + value.toUpperCase().replace(/[^0-9A-Z]/g, "") + "*";
-  const rects: { x: number; w: number }[] = [];
-  let x = 0;
-  for (const ch of text) {
-    const pat = C39[ch];
-    if (!pat) continue;
-    for (let i = 0; i < 9; i++) {
-      const w = pat[i] === "w" ? 3 : 1;
-      if (i % 2 === 0) rects.push({ x, w });
-      x += w;
-    }
-    x += 1;
-  }
-  return (
-    <svg viewBox={`0 0 ${x} 40`} preserveAspectRatio="none" style={{ width: 190, height: 38 }}>
-      {rects.map((r, i) => (
-        <rect key={i} x={r.x} y={0} width={r.w} height={40} fill="#111" />
-      ))}
-    </svg>
-  );
-}
-
-const ones = ["", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten", "Eleven", "Twelve", "Thirteen", "Fourteen", "Fifteen", "Sixteen", "Seventeen", "Eighteen", "Nineteen"];
-const tens = ["", "", "Twenty", "Thirty", "Forty", "Fifty", "Sixty", "Seventy", "Eighty", "Ninety"];
-function below1000(n: number): string {
-  const out: string[] = [];
-  if (n >= 100) {
-    out.push(ones[Math.floor(n / 100)] + " Hundred");
-    n %= 100;
-  }
-  if (n >= 20) {
-    out.push(tens[Math.floor(n / 10)] + (n % 10 ? " " + ones[n % 10] : ""));
-  } else if (n > 0) {
-    out.push(ones[n]);
-  }
-  return out.join(" ");
-}
-function inWords(n: number): string {
-  n = Math.round(n);
-  if (n <= 0) return "Rupees Zero Only";
-  const parts: string[] = [];
-  const m = Math.floor(n / 1000000);
-  const t = Math.floor((n % 1000000) / 1000);
-  const r = n % 1000;
-  if (m) parts.push(below1000(m) + " Million");
-  if (t) parts.push(below1000(t) + " Thousand");
-  if (r) parts.push(below1000(r));
-  return "Rupees " + parts.join(" ") + " Only";
-}
-
 function sameText(a: unknown, b: unknown) {
   return String(a ?? "").trim().toLowerCase() === String(b ?? "").trim().toLowerCase();
-}
-function num(n: number) {
-  return Math.round(n).toLocaleString("en-US");
 }
 function toISO(d: Date) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
-function fmtDate(s: string) {
-  const d = new Date(s + "T12:00:00");
-  return isNaN(d.getTime()) ? "-" : d.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
-}
-function challanNo(id: string) {
-  let h = 0;
-  for (const c of id) h = (h * 31 + c.charCodeAt(0)) % 1000000;
-  return "FC" + new Date().getFullYear() + String(h).padStart(6, "0");
+function money(n: number) {
+  return "Rs. " + Math.round(n).toLocaleString("en-US");
 }
 const pendingOf = (r: any) => Math.max(0, Number(r.amount || 0) - Number(r.paid_amount || 0));
 // only the monthly fee is shown on this challan (a fee type of "Monthly Fee" or "Tuition Fee")
 const isMonthly = (r: any) => /monthly|tuition/i.test(String(r.fee_type ?? ""));
 // the month of a fee record, like "2026-12"
 const monthKey = (r: any) => String(r.period || r.due_date || "").slice(0, 7);
+// "Dec 2026" from "2026-12"
+function ymLabel(k: string) {
+  const d = new Date(k + "-01T12:00:00");
+  return isNaN(d.getTime()) ? k : d.toLocaleDateString("en-GB", { month: "short", year: "numeric" });
+}
 const nameOf = (s: any) => String(s?.name ?? s?.full_name ?? s?.student_name ?? "Unnamed student");
 const fatherOf = (s: any) => String(s?.father_name ?? s?.father ?? "");
 const rollOf = (s: any) => String(s?.roll_number ?? s?.roll_no ?? "");
-
-function fineMonthNames(rows: any[]) {
-  const months = new Map<string, string>();
-  const monthLabels = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-
-  for (const row of rows || []) {
-    const raw = [row?.fee_month, row?.month, row?.for_month, row?.month_name, row?.due_date, row?.date, row?.period]
-      .find((v) => v !== null && v !== undefined && String(v).trim() !== "");
-    if (!raw) continue;
-
-    const value = String(raw).trim();
-    let d: Date | null = null;
-
-    if (/^\d{4}-\d{2}$/.test(value)) {
-      const [y, m] = value.split("-");
-      d = new Date(Number(y), Number(m) - 1, 1);
-    } else if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
-      d = new Date(value + "T12:00:00");
-    } else if (/^\d{4}\/\d{2}(\/\d{2})?$/.test(value)) {
-      const [y, m, day] = value.split(/[\/]/);
-      d = new Date(Number(y), Number(m) - 1, Number(day || 1));
-    } else if (/^[A-Za-z]{3,9}\s*\d{4}$/i.test(value)) {
-      d = new Date(value + " 1");
-    } else if (/^[A-Za-z]{3,9}$/i.test(value)) {
-      const mon = monthLabels.findIndex((m) => m.toLowerCase() === value.slice(0, 3).toLowerCase());
-      if (mon >= 0) {
-        d = new Date(new Date().getFullYear(), mon, 1);
-      }
-    } else if (/\d{4}/.test(value)) {
-      d = new Date(value);
-    }
-
-    if (!d || Number.isNaN(d.getTime())) continue;
-
-    const key = `${d.getFullYear()}-${d.getMonth()}`;
-    if (!months.has(key)) {
-      months.set(key, `${monthLabels[d.getMonth()]} ${d.getFullYear()}`);
-    }
-  }
-
-  return Array.from(months.values()).sort((a, b) => {
-    const [ma, ya] = a.split(" ");
-    const [mb, yb] = b.split(" ");
-    const da = new Date(Number(ya), monthLabels.indexOf(ma), 1);
-    const db = new Date(Number(yb), monthLabels.indexOf(mb), 1);
-    return da.getTime() - db.getTime();
-  }).join(", ");
-}
+const classOf = (s: any) => [normGrade(s?.grade), s?.section].filter(Boolean).join(" - ") || "-";
 
 // Today's date (like: Wednesday, 14 October 2026)
 function DateNow() {
@@ -217,118 +80,6 @@ async function fetchAll(table: string): Promise<any[]> {
   return all;
 }
 
-interface ChallanInfo {
-  no: string;
-  name: string;
-  reg: string;
-  roll: string;
-  gradeNo: string;
-  father: string;
-  dueDate: string;
-  campusLabel: string;
-  heads: { name: string; amount: number }[];
-  total: number;
-  special: boolean;
-   category: string;
-  concession: number;
-  fineMonths: string; // <-- naya
-}
-// One student's challan: the copies are printed side by side (Bank, Student, School)
-function ChallanCopies({ d, copies, id }: { d: ChallanInfo; copies: number; id?: string }) {
-  const shown = COPIES.slice(0, copies);
-  return (
-    <div id={id} className="grid gap-4" style={{ gridTemplateColumns: `repeat(${copies}, minmax(0, 1fr))` }}>
-      {shown.map((c) => (
-        <div key={c.title} className="overflow-hidden rounded-xl bg-white" style={{ border: `2px solid ${c.border}` }}>
-          <div className="px-3 py-2 text-sm font-semibold text-navy" style={{ background: c.bg }}>{c.title}</div>
-          <div className="p-3">
-            <div className="flex items-center gap-3 border-b border-slate-200 pb-2">
-              <div className="grid size-14 shrink-0 place-items-center rounded-full bg-blue-100 text-xs font-bold text-brand">MMHS</div>
-              <div>
-                <b className="block text-sm text-navy">Muslim Model High School Pattoki</b>
-                {d.campusLabel && <i className="block text-[0.7rem] text-brand">{d.campusLabel}</i>}
-                <i className="block text-[0.65rem] text-brand">Knowledge | Discipline | Success</i>
-              </div>
-            </div>
-
-            <h4 className="my-2 text-center text-base font-bold text-navy">FEE CHALLAN</h4>
-            <table className="w-full text-[0.72rem] text-navy">
-              <tbody>
-                {[
-                  ["Challan No.", d.no],
-                  ["Student Name", d.name],
-                  ["Registration No", d.reg],
-                  ["Roll No", d.roll],
-                  ["Class", d.gradeNo],
-                  ["Father Name", d.father],
-                  ["Due Date", fmtDate(d.dueDate)],
-                ].map(([k, v]) => (
-                  <tr key={String(k)}>
-                    <td className="w-24 py-0.5">{k}</td>
-                    <td className="w-3">:</td>
-                    <td>{v}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-
-            <table className="mt-2 w-full border border-blue-300 text-[0.72rem] text-navy">
-              <thead>
-                <tr className="bg-blue-100">
-                  <th className="w-10 border border-blue-300 px-1 py-0.5 text-left font-semibold">S.No.</th>
-                  <th className="border border-blue-300 px-1 py-0.5 text-left font-semibold">Fee Head</th>
-                  <th className="border border-blue-300 px-1 py-0.5 text-right font-semibold">Amount (Rs.)</th>
-                </tr>
-              </thead>
-              <tbody>
-                {d.heads.map((h, i) => (
-                  <tr key={h.name}>
-                    <td className="border border-blue-200 px-1 py-0.5 text-center">{i + 1}</td>
-                    <td className="border border-blue-200 px-1 py-0.5">{h.name}</td>
-                    <td className="border border-blue-200 px-1 py-0.5 text-right">{num(h.amount)}</td>
-                  </tr>
-                ))}
-                <tr className="bg-blue-100 font-semibold">
-                  <td className="border border-blue-300 px-1 py-0.5" />
-                  <td className="border border-blue-300 px-1 py-0.5">Total Amount</td>
-                  <td className="border border-blue-300 px-1 py-0.5 text-right">{num(d.total)}</td>
-                </tr>
-              </tbody>
-            </table>
-            <p className="mt-1 text-center text-[0.62rem] text-navy">({inWords(d.total)})</p>
-
-            {d.special && (
-              <div className="mt-2 rounded border border-emerald-300 bg-emerald-50 px-2 py-1 text-center text-[0.68rem] font-semibold text-emerald-700">
-                Special Category Student ({d.category}) - Concession Rs {num(d.concession)}
-                <div className="text-[0.58rem] font-normal">The concession is already adjusted in the fees above.</div>
-              </div>
-            )}
-
-            <div className="mt-2 flex flex-col items-center">
-              <Barcode value={d.no} />
-              <b className="text-[0.7rem] text-navy">{d.no}</b>
-            </div>
-
-            <div className="mt-2 flex items-end justify-between gap-3">
-              <div className="text-[0.6rem] text-navy">
-                <b>{c.head}</b>
-                <ul className="mt-0.5 list-disc pl-3 text-brand">
-                  {c.notes.map((n) => <li key={n}>{n}</li>)}
-                </ul>
-              </div>
-              <div className="shrink-0 border-t border-slate-500 pt-0.5 text-center text-[0.6rem] italic text-navy" style={{ width: 90 }}>
-                Authorized Signature
-              </div>
-            </div>
-
-            {d.fineMonths ? <div className="mt-2 text-center text-[0.75rem] font-bold text-navy">Fine for: {d.fineMonths}</div> : null} {/* <-- naya */}
-          </div>
-        </div>
-      ))}
-    </div>
-  );
-}
-
 const VOUCHER_LABELS = ["Bank Copy", "Student Copy", "School Copy"];
 
 // Cut line between two vouchers
@@ -357,7 +108,7 @@ function CutLine() {
 function VoucherCopies({ d, copies, id, school, session }: { d: VoucherData; copies: number; id?: string; school: SchoolInfo; session: string }) {
   const labels = copies === 1 ? ["Student Copy"] : VOUCHER_LABELS.slice(0, copies);
   return (
-        <div id={id} style={{ display: "grid", gap: 14 }}>
+    <div id={id} style={{ display: "grid", gap: 14 }}>
       {labels.map((l, i) => (
         <div key={l} style={{ display: "grid", gap: 10 }}>
           <VoucherCard data={d} school={school} session={session} label={l} />
@@ -368,7 +119,36 @@ function VoucherCopies({ d, copies, id, school, session }: { d: VoucherData; cop
   );
 }
 
-// Challan of every student in the list (one challan per student). Students without a pending monthly fee are skipped.
+// The voucher of ONE student for the given pending monthly fee rows
+function voucherFor(s: any, rows: any[], dueOverride: string): VoucherData {
+  const total = rows.reduce((t, r) => t + pendingOf(r), 0);
+  const dues = rows.map((r) => String(r.due_date || "").slice(0, 10)).filter(Boolean).sort();
+  const category = String(s.special_category ?? "");
+  const sum = summarizeMonthly(rows);
+  return {
+    no: "", // filled in from the database counter just before printing
+    registrationno: String(s.registration_number ?? ""),
+    campus: String(s.campus ?? ""),
+    rollNo: rollOf(s) || "-",
+    studentName: nameOf(s),
+    fatherName: fatherOf(s) || "-",
+    className: normGrade(s.grade) || "-",
+    section: String(s.section ?? ""),
+    dueDate: dueOverride || dues[0] || toISO(new Date()),
+    paymentDate: toISO(new Date()),
+    feeMonth: sum.feeMonth,
+    feeMonthName: sum.feeMonthName,
+    tuitionFee: sum.tuitionFee,
+    pendingMonthNames: sum.pendingMonthNames,
+    dueAmount: sum.dueAmount,
+    arrears: 0,
+    total,
+    special: isSpecial(category) ? { category, concession: Number(s.concession) || SPECIAL_DISCOUNT } : null,
+  };
+}
+
+// Challan of every student in the list (one challan per student).
+// Only students whose fee of THIS month is still pending get a challan.
 function buildBulk(list: any[], fees: any[], dueOverride: string) {
   const byId = new Map<string, any[]>();
   const byName = new Map<string, any[]>();
@@ -383,42 +163,21 @@ function buildBulk(list: any[], fees: any[], dueOverride: string) {
     }
   });
 
-  const items: VoucherData[] = [];
+  const curMonth = toISO(new Date()).slice(0, 7);
+    const items: { sid: string; d: VoucherData }[] = [];
   let skipped = 0;
   list.forEach((s) => {
     const rows = [
       ...(byId.get(String(s.id ?? "")) || []),
       ...(byName.get(nameOf(s).trim().toLowerCase()) || []).filter((r) => !r.roll_no || sameText(r.roll_no, rollOf(s))),
     ];
-       const total = rows.reduce((t, r) => t + pendingOf(r), 0);
+    const total = rows.reduce((t, r) => t + pendingOf(r), 0);
     // a challan is made only if the fee of THIS month is still pending
-    const curMonth = toISO(new Date()).slice(0, 7);
     if (total <= 0 || !rows.some((r) => monthKey(r) === curMonth)) {
       skipped++;
       return;
     }
-    const dues = rows.map((r) => String(r.due_date || "").slice(0, 10)).filter(Boolean).sort();
-    const category = String(s.special_category ?? "");
-    const sum = summarizeMonthly(rows);
-    items.push({
-      no: "", // filled in by printClass from the database counter
-      registrationno: String(s.registration_number ?? ""),
-      campus: String(s.campus ?? ""),
-      rollNo: rollOf(s) || "-",
-      studentName: nameOf(s),
-      fatherName: fatherOf(s) || "-",
-      className: normGrade(s.grade) || "-",
-      section: String(s.section ?? ""),
-      dueDate: dueOverride || dues[0] || toISO(new Date()),
-      feeMonth: sum.feeMonth,
-      feeMonthName: sum.feeMonthName,
-      tuitionFee: sum.tuitionFee,
-      pendingMonthNames: sum.pendingMonthNames,
-      dueAmount: sum.dueAmount,
-      arrears: 0,
-      total,
-      special: isSpecial(category) ? { category, concession: Number(s.concession) || SPECIAL_DISCOUNT } : null,
-    });
+       items.push({ sid: String(s.id ?? ""), d: voucherFor(s, rows, dueOverride) });
   });
   return { items, skipped };
 }
@@ -431,7 +190,7 @@ export default function GenerateChallan() {
   const [listOpen, setListOpen] = useState(false);
   const [studentId, setStudentId] = useState("");
   const [template, setTemplate] = useState(TEMPLATES[0]);
-    const [copies, setCopies] = useState(1);
+  const [copies, setCopies] = useState(1);
   // the due date printed on the challans: by default the 10th of this month, and the user can change it
   const [dueInput, setDueInput] = useState(() => {
     const n = new Date();
@@ -439,8 +198,8 @@ export default function GenerateChallan() {
   });
 
   // print the challans of a whole class
-    // the whole-class print starts on the user's own campus (a campus user can still choose another campus)
-  const { isAdmin, campus: myCampus } = useProfile();
+  // the whole-class print starts on the user's own campus (a campus user can still choose another campus)
+  const { isAdmin, campus: myCampus, can } = useProfile();
   const [bkCampusSel, setBkCampusSel] = useState<string | null>(null);
   const bkCampus = bkCampusSel ?? (isAdmin ? "" : myCampus);
   const setBkCampus = (v: string) => setBkCampusSel(v);
@@ -449,12 +208,30 @@ export default function GenerateChallan() {
   const [bkCopies, setBkCopies] = useState(1);
   const [bkBusy, setBkBusy] = useState("");
   const [bkItems, setBkItems] = useState<VoucherData[] | null>(null);
-  const [bkMsg, setBkMsg] = useState("");
+    const [bkMsg, setBkMsg] = useState("");
+  // the challans of the class are shown here first (preview). The ticked students are printed.
+  const [bkPreview, setBkPreview] = useState<{ sid: string; d: VoucherData }[] | null>(null);
+  const [bkSel, setBkSel] = useState<Record<string, boolean>>({});
+  // how many copies of each voucher the print window shows (set by the class print or the family print)
+  const [printCopies, setPrintCopies] = useState(1);
   // the voucher number of the student that was printed last (from the database counter)
   const [issuedNo, setIssuedNo] = useState("");
   // loaded once here and passed to every voucher (a class print can have hundreds)
   const school = useSchoolInfo();
   const session = useCurrentSession();
+
+  // ---- Family challans: brothers and sisters, even from different campuses ----
+  const [famInput, setFamInput] = useState("");
+  const [famCode, setFamCode] = useState(""); // the family that is open now
+  const [famSel, setFamSel] = useState<Record<string, boolean>>({}); // ticked children
+  const [famMonthMode, setFamMonthMode] = useState("all"); // "all", "current" or a month like "2026-11"
+  const [famMonths, setFamMonths] = useState<Record<string, string[]>>({}); // months chosen by hand for one child
+  const [famCopies, setFamCopies] = useState(1);
+  const [famBusy, setFamBusy] = useState("");
+  const [famMsg, setFamMsg] = useState("");
+  const [famAddQ, setFamAddQ] = useState("");
+  // adding or removing children of a family needs the permission to collect fees
+  const canManageFamily = isAdmin || can("fees.collect", "edit");
 
   useEffect(() => {
     async function load() {
@@ -492,7 +269,7 @@ export default function GenerateChallan() {
     .filter((s) => !q || [nameOf(s), rollOf(s), fatherOf(s), String(s.registration_number ?? "")].some((v) => v.toLowerCase().includes(q)))
     .slice(0, 8);
 
-   const student = students.find((s) => String(s.id ?? "") === studentId);
+  const student = students.find((s) => String(s.id ?? "") === studentId);
 
   // ---------- Fee of the selected student: only the unpaid MONTHLY fee ----------
   const studentFees = student
@@ -502,9 +279,10 @@ export default function GenerateChallan() {
           (!r.student_id && sameText(r.student_name, nameOf(student)) && (!r.roll_no || sameText(r.roll_no, rollOf(student))))
       )
     : [];
-    const usable = studentFees.filter((r) => pendingOf(r) > 0 && isMonthly(r));
+  const usable = studentFees.filter((r) => pendingOf(r) > 0 && isMonthly(r));
   // the fee of this month must be pending, otherwise no challan is made
-  const thisMonthPending = usable.some((r) => monthKey(r) === toISO(new Date()).slice(0, 7));
+  const curMonth = toISO(new Date()).slice(0, 7);
+  const thisMonthPending = usable.some((r) => monthKey(r) === curMonth);
 
   const headMap = new Map<string, number>();
   usable.forEach((r) => {
@@ -515,7 +293,7 @@ export default function GenerateChallan() {
   const total = heads.reduce((s, h) => s + h.amount, 0);
 
   const dues = usable.map((r) => String(r.due_date || "").slice(0, 10)).filter(Boolean).sort();
-    const dueDate = dueInput || dues[0] || toISO(new Date());
+  const dueDate = dueInput || dues[0] || toISO(new Date());
 
   const campus = String(student?.campus ?? "");
   const campusLabel = campus ? (/campus/i.test(campus) ? campus : campus + " Campus") : "";
@@ -536,7 +314,7 @@ export default function GenerateChallan() {
 
   async function printChallan() {
     if (!student) return alert("Please select a student first.");
-        if (heads.length === 0) return alert("This student has no pending monthly fee.");
+    if (heads.length === 0) return alert("This student has no pending monthly fee.");
     if (!thisMonthPending) return alert("The fee of this month is already paid, so no challan is generated.");
     // every print takes a new number from the database counter
     try {
@@ -559,6 +337,7 @@ export default function GenerateChallan() {
         className: gradeNo || "-",
         section: String(student.section ?? ""),
         dueDate,
+        paymentDate: toISO(new Date()),
         feeMonth: sum.feeMonth,
         feeMonthName: sum.feeMonthName,
         tuitionFee: sum.tuitionFee,
@@ -572,7 +351,7 @@ export default function GenerateChallan() {
 
   // Month start: create the monthly fee of every student of the class (if missing), then print one challan per student
   async function printClass() {
-    const inactive = (s: any) => ["passed out", "inactive"].includes(String(s.status ?? "").toLowerCase());
+        const inactive = (s: any) => ["passed out", "inactive"].includes(String(s.status ?? "").toLowerCase()) || !!s.is_free;
     const list = students
       .filter((s) => !inactive(s) && (!bkCampus || sameText(s.campus, bkCampus)) && (!bkClass || normGrade(s.grade) === bkClass) && (!bkSection || sameText(s.section, bkSection)))
       .sort((a, b) => {
@@ -586,38 +365,208 @@ export default function GenerateChallan() {
     // 1) the monthly fee of the month, from the Fee Structure
     for (let i = 0; i < list.length; i += 8) {
       setBkBusy(`Preparing fees ${Math.min(i + 8, list.length)}/${list.length}...`);
-           // new monthly fee records are created only for the user's own campus (the admin: every campus)
+      // new monthly fee records are created only for the user's own campus (the admin: every campus)
       await Promise.all(list.slice(i, i + 8).map((s) => (isAdmin || sameText(s.campus, myCampus) ? ensureFees(s) : Promise.resolve())));
     }
     // 2) read the fees again and build the challans
     setBkBusy("Preparing challans...");
     const fresh = await fetchAll("student_fees");
     setFees(fresh);
-        const { items, skipped } = buildBulk(list, fresh, dueInput); // the due date chosen in the Due Date field
-    if (items.length > 0) {
-      try {
-        const numbers = await reserveChallanNumbers(items.length);
-        items.forEach((it, i) => {
-          it.no = numbers[i];
-        });
-      } catch (e) {
-        setBkBusy("");
-        return setBkMsg("Could not create the voucher numbers: " + (e instanceof Error ? e.message : String(e)));
-      }
-    }
+    const { items, skipped } = buildBulk(list, fresh, dueInput); // the due date chosen in the Due Date field
     setBkBusy("");
+    if (items.length === 0) {
+      setBkPreview(null);
+      return setBkMsg(`No pending monthly fee found for ${list.length} student(s), so nothing was generated.`);
+    }
+    // nothing is printed yet: the challans are shown in a preview first
+    setBkPreview(items);
+    setBkSel(Object.fromEntries(items.map((x) => [x.sid, true])));
     setBkMsg(
-      items.length === 0
-        ? `No pending monthly fee found for ${list.length} student(s), so nothing was printed.`
-        : `${items.length} challan(s) sent to print.` + (skipped ? ` ${skipped} student(s) skipped: fee of this month is already paid.` : "")
+      `${items.length} challan(s) are ready. Check the preview below, untick the students you do not want, then press Print.` +
+        (skipped ? ` ${skipped} student(s) skipped: fee of this month is already paid.` : "")
     );
+  }
+
+  // print the ticked challans of the preview (the voucher numbers are taken now, not before)
+  async function printSelected() {
+    if (!bkPreview) return;
+    const chosen = bkPreview.filter((x) => bkSel[x.sid]);
+    if (chosen.length === 0) return setBkMsg("Please tick at least one student.");
+    setBkBusy("Creating voucher numbers...");
+    try {
+      const numbers = await reserveChallanNumbers(chosen.length);
+      const items = chosen.map((x, i) => ({ ...x.d, no: numbers[i] }));
+      setBkBusy("");
+      setBkMsg(`${items.length} challan(s) sent to print.`);
+      setPrintCopies(bkCopies);
+      setBkItems(items);
+    } catch (e) {
+      setBkBusy("");
+      setBkMsg("Could not create the voucher numbers: " + (e instanceof Error ? e.message : String(e)));
+    }
+  }
+
+  // ======================= Family challans =======================
+  // the children of the open family (all campuses)
+  const famMembers = famCode
+    ? students
+        .filter((s) => sameText(s.family_code, famCode))
+        .sort((a, b) => nameOf(a).localeCompare(nameOf(b)))
+    : [];
+  // is the "family_code" column missing in the database? (the students are loaded with all their columns)
+  const famColumnMissing = students.length > 0 && !("family_code" in students[0]);
+
+  // the pending monthly fee rows of one child, oldest month first
+  const pendingMonthsOf = (s: any) =>
+    fees
+      .filter(
+        (r) =>
+          isMonthly(r) &&
+          pendingOf(r) > 0 &&
+          ((r.student_id && String(r.student_id) === String(s.id)) || (!r.student_id && sameText(r.student_name, nameOf(s))))
+      )
+      .sort((a, b) => (monthKey(a) < monthKey(b) ? -1 : 1));
+
+  // the months that are ticked for one child: chosen by hand, or decided by the Month option at the top
+  const monthsOfChild = (s: any): string[] => {
+    const manual = famMonths[String(s.id)];
+    if (manual) return manual;
+    const keys = pendingMonthsOf(s).map(monthKey);
+    if (famMonthMode === "all") return keys;
+    const target = famMonthMode === "current" ? curMonth : famMonthMode;
+    return keys.filter((k) => k === target);
+  };
+  const rowsOfChild = (s: any) => {
+    const chosen = monthsOfChild(s);
+    return pendingMonthsOf(s).filter((r) => chosen.includes(monthKey(r)));
+  };
+
+  // every month that is pending for at least one child (for the Month option at the top)
+  const famMonthOptions = Array.from(new Set(famMembers.flatMap((s) => pendingMonthsOf(s).map(monthKey)))).sort();
+
+  const famChosen = famMembers.filter((s) => famSel[String(s.id)]).map((s) => ({ s, rows: rowsOfChild(s) }));
+  const famReady = famChosen.filter((x) => x.rows.length > 0);
+  const famTotal = famReady.reduce((t, x) => t + x.rows.reduce((u, r) => u + pendingOf(r), 0), 0);
+
+  function toggleChildMonth(s: any, key: string) {
+    const now = monthsOfChild(s);
+    const next = now.includes(key) ? now.filter((k) => k !== key) : [...now, key];
+    setFamMonths((p) => ({ ...p, [String(s.id)]: next }));
+  }
+  function toggleAllChildren(on: boolean) {
+    const m: Record<string, boolean> = {};
+    famMembers.forEach((s) => {
+      if (pendingMonthsOf(s).length > 0) m[String(s.id)] = on;
+    });
+    setFamSel(m);
+  }
+
+  // open a family: its children are listed, and the monthly fee of the children of the user's own campus is created if it is missing
+  async function openFamily(codeIn?: string) {
+    const code = (codeIn ?? famInput).trim().toUpperCase();
+    setFamMsg("");
+    if (!code) return setFamMsg("Please enter a family code.");
+    setFamInput(code);
+    setFamCode(code);
+    setFamSel({});
+    setFamMonths({});
+    setFamMonthMode("all");
+    const members = students.filter((s) => sameText(s.family_code, code));
+    if (members.length === 0) {
+      return setFamMsg(
+        canManageFamily
+          ? `No student has the family code ${code} yet. You can add the children below.`
+          : `No student has the family code ${code}.`
+      );
+    }
+    setFamBusy("Loading the fee of the children...");
+        await Promise.all(members.map((s) => (!s.is_free && (isAdmin || sameText(s.campus, myCampus)) ? ensureFees(s) : Promise.resolve())));
+    const ids = members.map((s) => String(s.id));
+    const { data } = await supabase.from("student_fees").select("*").in("student_id", ids);
+    if (data) setFees((prev) => [...prev.filter((r) => !ids.includes(String(r.student_id))), ...data]);
+    setFamBusy("");
+  }
+
+  // a new family code: FAM-0001, FAM-0002, ...
+  function newFamilyCode() {
+    const nums = students
+      .map((s) => /^FAM-(\d+)$/i.exec(String(s.family_code ?? "").trim())?.[1])
+      .filter(Boolean)
+      .map(Number);
+    const code = "FAM-" + String((nums.length ? Math.max(...nums) : 0) + 1).padStart(4, "0");
+    setFamInput(code);
+    setFamCode(code);
+    setFamSel({});
+    setFamMonths({});
+    setFamMsg(`New family code ${code}. Search a child below and add him or her. Tell the parents this code.`);
+  }
+
+  async function setStudentFamily(s: any, code: string | null) {
+    const { error } = await supabase.from("students").update({ family_code: code }).eq("id", s.id);
+    if (error) {
+      setFamMsg("Could not save the family code: " + error.message);
+      return false;
+    }
+    setStudents((prev) => prev.map((x) => (String(x.id) === String(s.id) ? { ...x, family_code: code } : x)));
+    return true;
+  }
+  async function addToFamily(s: any) {
+    if (!famCode) return;
+    const old = String(s.family_code ?? "").trim();
+    if (old && !sameText(old, famCode) && !confirm(`${nameOf(s)} is already in family ${old}. Move to ${famCode}?`)) return;
+    if (await setStudentFamily(s, famCode)) {
+      setFamMsg(`${nameOf(s)} was added to family ${famCode}.`);
+      setFamAddQ("");
+            if (!s.is_free && (isAdmin || sameText(s.campus, myCampus))) await ensureFees(s);
+      const { data } = await supabase.from("student_fees").select("*").eq("student_id", s.id);
+      if (data) setFees((prev) => [...prev.filter((r) => String(r.student_id) !== String(s.id)), ...data]);
+    }
+  }
+  async function removeFromFamily(s: any) {
+    if (!confirm(`Remove ${nameOf(s)} from family ${famCode}?`)) return;
+    if (await setStudentFamily(s, null)) {
+      setFamSel((p) => ({ ...p, [String(s.id)]: false }));
+      setFamMsg(`${nameOf(s)} was removed from the family.`);
+    }
+  }
+
+  // one separate voucher for every ticked child, with the months chosen for that child
+  async function printFamily() {
+    setFamMsg("");
+    if (famReady.length === 0) return setFamMsg("Tick at least one child that has a month selected.");
+    setFamBusy("Preparing vouchers...");
+    const items = famReady.map((x) => voucherFor(x.s, x.rows, dueInput));
+    try {
+      const numbers = await reserveChallanNumbers(items.length);
+      items.forEach((it, i) => {
+        it.no = numbers[i];
+      });
+    } catch (e) {
+      setFamBusy("");
+      return setFamMsg("Could not create the voucher numbers: " + (e instanceof Error ? e.message : String(e)));
+    }
+    const left = famChosen.length - famReady.length;
+    setFamBusy("");
+    setFamMsg(`${items.length} voucher(s) sent to print.` + (left > 0 ? ` ${left} ticked child(ren) skipped: no month selected.` : ""));
+    setPrintCopies(famCopies);
     setBkItems(items);
   }
+
+  const famAddMatches =
+    famCode && famAddQ.trim().length >= 2
+      ? students
+          .filter(
+            (s) =>
+              !sameText(s.family_code, famCode) &&
+              [nameOf(s), fatherOf(s), String(s.registration_number ?? "")].some((v) => v.toLowerCase().includes(famAddQ.trim().toLowerCase()))
+          )
+          .slice(0, 6)
+      : [];
 
   return (
     <main className="flex flex-col gap-4 p-5" data-bulk={bkItems ? "1" : "0"}>
       <style>{`
-                @page { size: A4 portrait; margin: 4mm; }
+        @page { size: A4 portrait; margin: 4mm; }
         @media print {
           body * { visibility: hidden !important; }
           #challan-print, #challan-print * { visibility: visible !important; }
@@ -626,8 +575,9 @@ export default function GenerateChallan() {
           .bulk-print { display: block !important; position: absolute; left: 0; top: 0; width: 100%; }
           .bulk-print, .bulk-print * { visibility: visible !important; }
           .bulk-item { break-inside: avoid; page-break-inside: avoid; }
-                             .bulk-item + .bulk-item { margin-top: 6px; }
-          main[data-bulk="1"] #challan-print { display: none !important; }
+          .bulk-item + .bulk-item { margin-top: 6px; }
+                   main[data-bulk="1"] #challan-print { display: none !important; }
+          .bk-preview { display: none !important; }
         }
         .bulk-print { display: none; }
       `}</style>
@@ -660,7 +610,7 @@ export default function GenerateChallan() {
           <DateNow />
         </div>
 
-                <div className="grid grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.1fr)_auto] items-end gap-3">
+        <div className="grid grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.1fr)_auto] items-end gap-3">
           <div>
             <label className="mb-1 block whitespace-nowrap text-xs font-medium text-brand">Campus</label>
             <div className="flex items-center gap-2 rounded-lg border border-slate-300 px-3 py-2.5 text-sm text-navy">
@@ -702,7 +652,7 @@ export default function GenerateChallan() {
               </select>
             </div>
           </div>
-                    <div>
+          <div>
             <label className="mb-1 block whitespace-nowrap text-xs font-medium text-brand">Due Date</label>
             <div className="flex items-center gap-2 rounded-lg border border-slate-300 px-3 py-2.5 text-sm text-navy">
               <Calendar className="size-4 shrink-0 text-brand" />
@@ -715,15 +665,304 @@ export default function GenerateChallan() {
             onClick={printClass}
             className="flex shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-brand bg-brand px-5 py-2.5 text-sm font-medium text-white hover:opacity-90 disabled:opacity-50"
           >
-            <Printer className="size-5 shrink-0" /> {bkBusy ? "Please wait..." : "Print All Challans"}
+            <Printer className="size-5 shrink-0" /> {bkBusy ? "Please wait..." : "Preview Challans"}
           </button>
         </div>
         {bkBusy && <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">{bkBusy}</p>}
-               {bkMsg && <p className="mt-3 rounded-lg bg-sky-50 px-3 py-2 text-xs text-navy">{bkMsg}</p>}
+        {bkMsg && <p className="mt-3 rounded-lg bg-sky-50 px-3 py-2 text-xs text-navy">{bkMsg}</p>}
         {!isAdmin && !!bkCampus && !sameText(bkCampus, myCampus) && (
           <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">
             Monthly fee records are created only for <b>{myCampus}</b>. For other campuses, challans are printed only for students who already have a pending monthly fee.
           </p>
+        )}
+      </section>
+
+           {/* Preview of the class challans: tick the students, then print */}
+      {bkPreview && (
+        <section className="bk-preview rounded-xl border border-blue-200 bg-white p-4 shadow-sm">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-lg bg-sky-50 px-4 py-3">
+            <div className="text-sm text-navy">
+              <b>Challan Preview</b> - {bkPreview.filter((x) => bkSel[x.sid]).length} of {bkPreview.length} students selected | Total{" "}
+              <b>{money(bkPreview.filter((x) => bkSel[x.sid]).reduce((t, x) => t + x.d.total, 0))}</b>
+              <span className="block text-xs text-slate-700">
+                Untick a student to leave his or her challan out. Voucher numbers are given only when you press Print. If you change the campus, class or due date above, press Preview Challans again.
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-navy">
+                <input
+                  type="checkbox"
+                  className="size-4 accent-blue-600"
+                  checked={bkPreview.length > 0 && bkPreview.every((x) => bkSel[x.sid])}
+                  onChange={(e) => setBkSel(Object.fromEntries(bkPreview.map((x) => [x.sid, e.target.checked])))}
+                />
+                Select all
+              </label>
+              <button
+                type="button"
+                disabled={!!bkBusy || bkPreview.filter((x) => bkSel[x.sid]).length === 0}
+                onClick={printSelected}
+                className="flex items-center gap-2 rounded-lg border border-brand bg-brand px-5 py-2 text-sm font-medium text-white hover:opacity-90 disabled:opacity-50"
+              >
+                <Printer className="size-4" /> Print Selected ({bkPreview.filter((x) => bkSel[x.sid]).length})
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setBkPreview(null);
+                  setBkMsg("");
+                }}
+                className="rounded-lg border border-slate-300 px-4 py-2 text-sm text-navy hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+          <div className="flex max-h-[75vh] flex-col gap-4 overflow-y-auto pr-1">
+            {bkPreview.map((x) => (
+              <div key={x.sid} className={"rounded-lg border border-slate-200 p-3 " + (bkSel[x.sid] ? "" : "opacity-40")}>
+                <label className="mb-2 flex cursor-pointer items-center gap-3 text-sm text-navy">
+                  <input
+                    type="checkbox"
+                    className="size-4 accent-blue-600"
+                    checked={!!bkSel[x.sid]}
+                    onChange={(e) => setBkSel((p) => ({ ...p, [x.sid]: e.target.checked }))}
+                  />
+                  <b>{x.d.studentName}</b>
+                  <span className="text-xs text-slate-700">
+                    {x.d.className}
+                    {x.d.section ? " - " + x.d.section : ""} | Reg {x.d.registrationno || "-"} | {money(x.d.total)}
+                  </span>
+                </label>
+                <div className="mx-auto max-w-3xl">
+                  <VoucherCopies d={{ ...x.d, no: "On print" }} copies={1} school={school} session={session} />
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Family challans: brothers and sisters, even from different campuses */}
+      <section id="family-section" className="rounded-xl bg-white p-4 shadow-sm">
+        <div className="mb-3">
+          <h2 className="flex items-center gap-2 text-base font-semibold text-navy">
+            <Users className="size-5 text-brand" /> Family Challans (Brothers &amp; Sisters)
+          </h2>
+          <p className="text-xs text-slate-700">
+            Enter the family code and all the children of the family appear, even if they study at different campuses. Tick the children and choose the months. One separate voucher is made for every ticked child.
+          </p>
+        </div>
+
+        {famColumnMissing && (
+          <p className="mb-3 rounded-lg bg-red-50 px-3 py-2 text-xs text-red-700">
+            The family code is not set up in the database yet. In Supabase (SQL Editor) run: <b>alter table public.students add column if not exists family_code text;</b>
+          </p>
+        )}
+
+        <div className="flex flex-wrap items-end gap-3">
+          <div>
+            <label className="mb-1 block text-xs font-medium text-brand">Family Code</label>
+            <div className="flex items-center gap-2 rounded-lg border border-slate-300 px-3 py-2.5 text-sm text-navy">
+              <Users className="size-4 shrink-0 text-brand" />
+              <input
+                className="w-44 bg-transparent uppercase outline-none"
+                placeholder="e.g. FAM-0012"
+                value={famInput}
+                onChange={(e) => setFamInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") openFamily();
+                }}
+              />
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={loading || !!famBusy}
+            onClick={() => openFamily()}
+            className="flex items-center gap-2 rounded-lg border border-brand bg-brand px-5 py-2.5 text-sm font-medium text-white hover:opacity-90 disabled:opacity-50"
+          >
+            <Search className="size-4" /> Find Family
+          </button>
+          {canManageFamily && (
+            <button
+              type="button"
+              onClick={newFamilyCode}
+              className="rounded-lg border border-slate-300 px-4 py-2.5 text-sm text-navy hover:bg-blue-50"
+            >
+              + New Family Code
+            </button>
+          )}
+        </div>
+
+        {famBusy && <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">{famBusy}</p>}
+        {famMsg && <p className="mt-3 rounded-lg bg-sky-50 px-3 py-2 text-xs text-navy">{famMsg}</p>}
+
+        {famCode && (
+          <div className="mt-4">
+            <div className="mb-3 flex flex-wrap items-end justify-between gap-3">
+              <h3 className="text-sm font-semibold text-navy">
+                Family {famCode} - {famMembers.length} {famMembers.length === 1 ? "child" : "children"}
+              </h3>
+              <div className="flex flex-wrap items-end gap-3">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-brand">Month</label>
+                  <select
+                    className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-navy outline-none"
+                    value={famMonthMode}
+                    onChange={(e) => {
+                      setFamMonthMode(e.target.value);
+                      setFamMonths({});
+                    }}
+                  >
+                    <option value="all">All pending months</option>
+                    <option value="current">This month only ({ymLabel(curMonth)})</option>
+                    {famMonthOptions
+                      .filter((k) => k !== curMonth)
+                      .map((k) => (
+                        <option key={k} value={k}>{ymLabel(k)} only</option>
+                      ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-brand">Due Date</label>
+                  <input type="date" className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-navy outline-none" value={dueInput} onChange={(e) => setDueInput(e.target.value)} />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-brand">Copies</label>
+                  <select
+                    className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-navy outline-none"
+                    value={famCopies}
+                    onChange={(e) => setFamCopies(Number(e.target.value))}
+                  >
+                    <option value={1}>1 Copy</option>
+                    <option value={2}>2 Copies</option>
+                    <option value={3}>3 Copies</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            {famMembers.length > 0 && (
+              <label className="mb-2 flex w-fit cursor-pointer items-center gap-2 text-xs font-medium text-navy">
+                <input
+                  type="checkbox"
+                  className="size-4 accent-blue-600"
+                  checked={famMembers.filter((s) => pendingMonthsOf(s).length > 0).length > 0 && famMembers.filter((s) => pendingMonthsOf(s).length > 0).every((s) => famSel[String(s.id)])}
+                  onChange={(e) => toggleAllChildren(e.target.checked)}
+                />
+                Select all children
+              </label>
+            )}
+
+            <div className="flex flex-col gap-2">
+              {famMembers.map((s) => {
+                const id = String(s.id);
+                const pend = pendingMonthsOf(s);
+                const picked = monthsOfChild(s);
+                const childTotal = pend.filter((r) => picked.includes(monthKey(r))).reduce((t, r) => t + pendingOf(r), 0);
+                return (
+                  <div key={id} className="flex items-start gap-3 rounded-lg border border-slate-200 p-3">
+                    <input
+                      type="checkbox"
+                      className="mt-1 size-4 shrink-0 accent-blue-600"
+                      disabled={pend.length === 0}
+                      checked={!!famSel[id]}
+                      onChange={(e) => setFamSel((p) => ({ ...p, [id]: e.target.checked }))}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                        <b className="text-sm text-navy">{nameOf(s)}</b>
+                        <span className="text-xs text-slate-700">Father: {fatherOf(s) || "-"}</span>
+                      </div>
+                      <div className="text-xs text-slate-700">
+                        Reg {s.registration_number || "-"} | {classOf(s)} | {s.campus || "-"}
+                      </div>
+                      <div className="mt-1.5 flex flex-wrap gap-2">
+                                                {pend.length === 0 && (
+                          <span className="text-xs text-emerald-700">{s.is_free ? "Free student, has no fees" : "No pending monthly fee"}</span>
+                        )}
+                        {pend.map((r) => {
+                          const k = monthKey(r);
+                          return (
+                            <label key={String(r.id)} className="flex cursor-pointer items-center gap-1.5 rounded-full border border-slate-300 px-2.5 py-0.5 text-xs text-navy">
+                              <input
+                                type="checkbox"
+                                className="size-3.5 accent-blue-600"
+                                checked={picked.includes(k)}
+                                onChange={() => toggleChildMonth(s, k)}
+                              />
+                              {ymLabel(k)} - {money(pendingOf(r))}
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                    <div className="shrink-0 text-right">
+                      <div className="text-sm font-semibold text-navy">{money(childTotal)}</div>
+                      {canManageFamily && (
+                        <button type="button" onClick={() => removeFromFamily(s)} className="mt-1 text-[0.7rem] text-red-500 hover:underline">
+                          Remove
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* add a child to this family */}
+            {canManageFamily && (
+              <div className="relative mt-3 max-w-md">
+                <label className="mb-1 block text-xs font-medium text-brand">Add a child to this family</label>
+                <div className="flex items-center gap-2 rounded-lg border border-slate-300 px-3 py-2 text-sm">
+                  <Search className="size-4 text-brand" />
+                  <input
+                    className="w-full bg-transparent outline-none"
+                    placeholder="Search by name, father name or registration no..."
+                    value={famAddQ}
+                    onChange={(e) => setFamAddQ(e.target.value)}
+                  />
+                </div>
+                {famAddMatches.length > 0 && (
+                  <div className="absolute left-0 right-0 z-20 mt-1 max-h-64 overflow-y-auto rounded-lg border border-slate-200 bg-white shadow-lg">
+                    {famAddMatches.map((s) => (
+                      <button
+                        key={String(s.id)}
+                        type="button"
+                        onClick={() => addToFamily(s)}
+                        className="flex w-full items-center justify-between gap-3 border-b border-slate-100 px-3 py-2 text-left text-xs hover:bg-blue-50"
+                      >
+                        <span>
+                          <b className="text-navy">{nameOf(s)}</b>
+                          <span className="block text-slate-700">Father: {fatherOf(s) || "-"} | {classOf(s)}</span>
+                        </span>
+                        <span className="text-right text-slate-700">
+                          {s.registration_number || "-"}
+                          <span className="block">{s.campus || "-"}{s.family_code ? " | " + s.family_code : ""}</span>
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg bg-sky-50 px-4 py-3">
+              <div className="text-sm text-navy">
+                <b>{famReady.length}</b> {famReady.length === 1 ? "child" : "children"} ready | Total <b>{money(famTotal)}</b>
+                <span className="block text-xs text-slate-700">A separate voucher is made for each child.</span>
+              </div>
+              <button
+                type="button"
+                disabled={loading || !!famBusy || famReady.length === 0}
+                onClick={printFamily}
+                className="flex items-center gap-2 rounded-lg border border-brand bg-brand px-6 py-2.5 text-sm font-medium text-white hover:opacity-90 disabled:opacity-50"
+              >
+                <Printer className="size-5" /> Generate &amp; Print ({famReady.length})
+              </button>
+            </div>
+          </div>
         )}
       </section>
 
@@ -735,7 +974,7 @@ export default function GenerateChallan() {
             <Search className="size-4 text-brand" />
             <input
               className="w-full bg-transparent outline-none"
-              placeholder={student ? `${nameOf(student)} (selected) - search to change` : "Search by student name, registration no, roll no or father name..."}
+              placeholder={student ? `${nameOf(student)} (selected) - search to change` : "Search by student name, registration no or father name..."}
               value={search}
               onFocus={() => setListOpen(true)}
               onChange={(e) => {
@@ -755,7 +994,7 @@ export default function GenerateChallan() {
                   <button key={s.id} type="button" onClick={() => pick(String(s.id))} className="flex w-full items-center justify-between gap-3 border-b border-slate-100 px-3 py-2 text-left text-xs hover:bg-blue-50">
                     <span className="text-navy">{nameOf(s)}</span>
                     <span className="text-slate-700">
-                      {normGrade(s.grade)} {s.registration_number ? "| Reg " + s.registration_number : ""} {rollOf(s) ? "| Roll " + rollOf(s) : ""} {s.campus ? "| " + s.campus : ""}
+                      {classOf(s)} {s.registration_number ? "| Reg " + s.registration_number : ""} {s.campus ? "| " + s.campus : ""}
                     </span>
                   </button>
                 ))}
@@ -765,9 +1004,21 @@ export default function GenerateChallan() {
         </div>
       </section>
 
-      {!student ? (
+            {!student || student.is_free ? (
         <section className="rounded-xl bg-white p-10 text-center text-sm text-slate-700 shadow-sm">
-          Select a student to see the fee challan.
+          {student?.is_free ? (
+            <>
+              <b className="block text-lg text-navy">{nameOf(student)}</b>
+              <span className="block text-xs">
+                Reg No: {student.registration_number || "-"} | {classOf(student)} | {student.campus || "-"}
+              </span>
+              <span className="mt-4 inline-block rounded-lg bg-emerald-50 px-5 py-3 text-base font-semibold text-emerald-700">
+                Free student, has no fees. No challan is generated.
+              </span>
+            </>
+          ) : (
+            "Select a student to see the fee challan."
+          )}
         </section>
       ) : (
         <>
@@ -779,9 +1030,21 @@ export default function GenerateChallan() {
               </div>
               <div className="text-sm text-brand">
                 <b className="block text-base text-navy">{nameOf(student)}</b>
-                <span>{gradeNo || "-"}  |  Roll No: {rollOf(student) || "-"}</span>
                 <span className="block">Father Name: {fatherOf(student) || "-"}</span>
                 {student.registration_number && <span className="block">Registration No: {student.registration_number}</span>}
+                <span className="block">Class: {classOf(student)}</span>
+                {student.family_code && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      openFamily(String(student.family_code));
+                      document.getElementById("family-section")?.scrollIntoView({ behavior: "smooth", block: "start" });
+                    }}
+                    className="mt-1 flex w-fit items-center gap-1 rounded-full bg-blue-100 px-3 py-0.5 text-xs font-medium text-brand hover:bg-blue-200"
+                  >
+                    <Users className="size-3" /> Family {String(student.family_code)} - show brothers &amp; sisters
+                  </button>
+                )}
                 {special && (
                   <span className="mt-1 block w-fit rounded-full bg-emerald-100 px-3 py-0.5 text-xs font-medium text-emerald-700">
                     Special Category: {category}
@@ -803,7 +1066,7 @@ export default function GenerateChallan() {
           </section>
 
           {/* Options */}
-                    <section className="grid grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_minmax(0,1fr)_auto] items-end gap-4 rounded-xl bg-white p-4 shadow-sm">
+          <section className="grid grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_minmax(0,1fr)_auto] items-end gap-4 rounded-xl bg-white p-4 shadow-sm">
             <div>
               <label className="mb-1 block whitespace-nowrap text-xs font-medium text-brand">Challan Template</label>
               <div className="flex items-center gap-2 rounded-lg border border-slate-300 px-3 py-2.5 text-sm text-navy">
@@ -824,14 +1087,7 @@ export default function GenerateChallan() {
                 </select>
               </div>
             </div>
-                        <div>
-              <label className="mb-1 block whitespace-nowrap text-xs font-medium text-brand">Due Date</label>
-              <div className="flex items-center gap-2 rounded-lg border border-slate-300 px-3 py-2.5 text-sm text-navy">
-                <Calendar className="size-4 shrink-0 text-brand" />
-                <input type="date" className="w-full min-w-0 bg-transparent outline-none" value={dueInput} onChange={(e) => setDueInput(e.target.value)} />
-              </div>
-            </div>
-                        <div>
+            <div>
               <label className="mb-1 block whitespace-nowrap text-xs font-medium text-brand">Due Date</label>
               <div className="flex items-center gap-2 rounded-lg border border-slate-300 px-3 py-2.5 text-sm text-navy">
                 <Calendar className="size-4 shrink-0 text-brand" />
@@ -852,8 +1108,7 @@ export default function GenerateChallan() {
               This student has no pending monthly fee. Either the monthly fee is already paid, or no monthly fee record exists yet (its fee type must be Monthly or Tuition).
             </p>
           )}
-
-                    {heads.length > 0 && !thisMonthPending && (
+          {heads.length > 0 && !thisMonthPending && (
             <p className="rounded-lg bg-amber-50 px-4 py-3 text-xs text-amber-800">
               The fee of this month is already paid, so no challan is generated for this month.
             </p>
@@ -864,15 +1119,15 @@ export default function GenerateChallan() {
         </>
       )}
 
-      {/* All challans of the class (only visible in the print window) */}
+      {/* All challans of the class or of the family (only visible in the print window) */}
       {bkItems && (
         <div className="bulk-print">
           {bkItems.map((d, i) => (
             <div key={d.no} className="bulk-item">
-              <VoucherCopies d={d} copies={bkCopies} school={school} session={session} />
+              <VoucherCopies d={d} copies={printCopies} school={school} session={session} />
               {/* cut line between one student's challan and the next */}
               {i < bkItems.length - 1 && (
-                                <div style={{ padding: "7px 0 4px" }}>
+                <div style={{ padding: "7px 0 4px" }}>
                   <CutLine />
                 </div>
               )}
