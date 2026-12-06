@@ -3,7 +3,7 @@
 
 import { useState, useEffect } from "react";
 import Link from "next/link";
-import { Bell, Building2, Calendar, ChevronDown, Zap, FileText, Eye, User, Wallet, Receipt, Lock, GraduationCap } from "lucide-react";
+import { Bell, Building2, Calendar, ChevronDown, Zap, FileText, Eye, User, Wallet, Receipt, Lock } from "lucide-react";
 import { campuses } from "@/components/campusData";
 import { supabase } from "@/components/supabaseClient";
 import { GRADES } from "@/components/gradeData";
@@ -148,6 +148,72 @@ function AttendanceCard({ title, icon, rows, loading, href, today, day }: { titl
   );
 }
 
+// ---------- Fee Collection Overview: a bar chart, month by month, one bar for each campus ----------
+// a rounded step for the side scale (so the scale reads like 60K, 120K, 180K, 240K)
+function niceStep(max: number) {
+  if (max <= 0) return 15000;
+  const rough = max / 4;
+  const mag = Math.pow(10, Math.floor(Math.log10(rough)));
+  for (const m of [1, 2, 2.5, 5, 10]) if (m * mag >= rough) return m * mag;
+  return 10 * mag;
+}
+const axisText = (n: number) => (n >= 1000000 ? +(n / 1000000).toFixed(1) + "M" : n >= 1000 ? +(n / 1000).toFixed(1) + "K" : String(n));
+
+function OverviewChart({ data, names, loading }: { data: { key: string; label: string; values: number[] }[]; names: string[]; loading: boolean }) {
+  const max = Math.max(0, ...data.flatMap((m) => m.values));
+  const step = niceStep(max);
+  const axisMax = step * 4;
+  const ticks = [0, 1, 2, 3, 4].map((i) => i * step);
+  const H = 170;
+  return (
+    <div>
+      <div className="flex">
+        <div className="relative mr-2 w-10 shrink-0" style={{ height: H }}>
+          {ticks.map((t) => (
+            <span key={t} className="absolute right-0 translate-y-1/2 text-[0.6rem] text-slate-700" style={{ bottom: (t / axisMax) * 100 + "%" }}>
+              {axisText(t)}
+            </span>
+          ))}
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="relative border-b border-l border-slate-300" style={{ height: H }}>
+            {ticks.slice(1).map((t) => (
+              <div key={t} className="absolute inset-x-0 border-t border-slate-200" style={{ bottom: (t / axisMax) * 100 + "%" }} />
+            ))}
+            <div className="absolute inset-0 flex">
+              {data.map((m) => (
+                <div key={m.key} className="flex h-full min-w-0 flex-1 items-end justify-center gap-0.5 px-1">
+                  {m.values.map((v, i) => (
+                    <div
+                      key={i}
+                      title={`${names[i]} - ${m.label}: ${money(v)}`}
+                      className="w-3 max-w-[30%] rounded-t"
+                      style={{ height: loading ? 0 : (v / axisMax) * 100 + "%", minHeight: v > 0 ? 2 : 0, background: FEE_COLORS[i % FEE_COLORS.length] }}
+                    />
+                  ))}
+                </div>
+              ))}
+            </div>
+          </div>
+          <div className="flex">
+            {data.map((m) => (
+              <div key={m.key} className="min-w-0 flex-1 pt-1 text-center text-[0.65rem] text-slate-700">{m.label}</div>
+            ))}
+          </div>
+        </div>
+      </div>
+      <div className="mt-2 flex flex-wrap justify-center gap-x-4 gap-y-1 text-xs text-navy">
+        {names.map((n, i) => (
+          <span key={n} className="flex items-center gap-1.5">
+            <i className="inline-block size-2.5 rounded-full" style={{ background: FEE_COLORS[i % FEE_COLORS.length] }} />
+            {n}
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 interface Activity { title: string; name: string; ts: string; hasTime: boolean; tag: string; tagColor: string }
 
 export default function Dashboard() {
@@ -174,6 +240,10 @@ export default function Dashboard() {
   const [period, setPeriod] = useState("day");
   // the date chosen at the top of the dashboard ("" = today)
   const [dateSel, setDateSel] = useState("");
+  // how many months the Fee Collection Overview chart shows
+  const [ovPeriod, setOvPeriod] = useState("6");
+  // the range of the Total Fee Collection box: the chosen date, the last 7 days, this month, last month or all time
+  const [colRange, setColRange] = useState("day");
 
   useEffect(() => {
     setNow(new Date());
@@ -218,6 +288,30 @@ export default function Dashboard() {
   const show = (n: number) => (loading ? "-" : n.toLocaleString());
   // true if a fee record was paid on the chosen date
   const paidOnDay = (r: any) => String(r.paid_date || "").slice(0, 10) === day;
+  // ---- Total Fee Collection range (everything is counted by the date the fee was paid) ----
+  const monthKeyOf = (y: number, m: number) => new Date(y, m, 1).getFullYear() + "-" + String(new Date(y, m, 1).getMonth() + 1).padStart(2, "0");
+  const dayY = day ? Number(day.slice(0, 4)) : new Date().getFullYear();
+  const dayM = day ? Number(day.slice(5, 7)) - 1 : new Date().getMonth();
+  const dayD = day ? Number(day.slice(8, 10)) : new Date().getDate();
+  const weekStart = toISO(new Date(dayY, dayM, dayD - 6));
+  const thisMonthKey = monthKeyOf(dayY, dayM);
+  const lastMonthKey = monthKeyOf(dayY, dayM - 1);
+  const inColRange = (r: any) => {
+    const d = String(r.paid_date || "").slice(0, 10);
+    if (!d) return false;
+    if (colRange === "week") return d >= weekStart && d <= day;
+    if (colRange === "month") return d.slice(0, 7) === thisMonthKey && d <= day;
+    if (colRange === "lastmonth") return d.slice(0, 7) === lastMonthKey;
+    if (colRange === "all") return d <= day;
+    return d === day;
+  };
+  const monthName = (key: string) => new Date(key + "-01T12:00:00").toLocaleDateString("en-GB", { month: "long", year: "numeric" });
+  const colText =
+    colRange === "week" ? "in the last 7 days"
+    : colRange === "month" ? "in " + monthName(thisMonthKey)
+    : colRange === "lastmonth" ? "in " + monthName(lastMonthKey)
+    : colRange === "all" ? "so far"
+    : isToday ? "today" : "on " + dayShort;
 
   // ---------- Classes, Sections and Students ----------
   // if the classes table has no campus column, every class is counted
@@ -242,12 +336,12 @@ export default function Dashboard() {
   const teacherAtt = attOf("teacher");
 
   // ---------- Total fee collection of the chosen date (campus-wise) ----------
-  const totalCollected = fees.filter((r) => inCampus(r) && paidOnDay(r)).reduce((s, r) => s + num(r.paid_amount), 0);
+  const totalCollected = fees.filter((r) => inCampus(r) && inColRange(r)).reduce((s, r) => s + num(r.paid_amount), 0);
   const campusCollection = campusList
     .filter((c) => !campus || norm(c.name) === norm(campus))
     .map((c) => ({
       name: c.name,
-      amount: fees.filter((r) => norm(r.campus) === norm(c.name) && paidOnDay(r)).reduce((s, r) => s + num(r.paid_amount), 0),
+      amount: fees.filter((r) => norm(r.campus) === norm(c.name) && inColRange(r)).reduce((s, r) => s + num(r.paid_amount), 0),
     }));
   const maxCampus = Math.max(1, ...campusCollection.map((c) => c.amount));
 
@@ -263,13 +357,24 @@ export default function Dashboard() {
       ? fees.filter((r) => inCampus(r) && paidOnDay(r) && num(r.paid_amount) > 0)
       : fees.filter((r) => inCampus(r) && (!cutoff || feeDate(r) >= cutoff));
 
-  const byType = new Map<string, number>();
-  periodFees.forEach((r) => {
-    const paid = num(r.paid_amount);
-    if (paid > 0) byType.set(r.fee_type || "Other", (byType.get(r.fee_type || "Other") || 0) + paid);
+  // ---------- Fee Collection Overview: the months end at the month of the chosen date ----------
+  const ovCount = Number(ovPeriod) || 6;
+  const endY = day ? Number(day.slice(0, 4)) : new Date().getFullYear();
+  const endM = day ? Number(day.slice(5, 7)) : new Date().getMonth() + 1;
+  const ovCampuses = campusList.filter((c) => !campus || norm(c.name) === norm(campus));
+  const ovData = Array.from({ length: ovCount }, (_, i) => {
+    const d = new Date(endY, endM - 1 - (ovCount - 1 - i), 1);
+    const key = d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0");
+    return {
+      key,
+      label: d.toLocaleDateString("en-GB", { month: "short" }),
+      values: ovCampuses.map((c) =>
+        fees
+          .filter((r) => norm(r.campus) === norm(c.name) && String(r.paid_date || "").slice(0, 7) === key)
+          .reduce((t, r) => t + num(r.paid_amount), 0)
+      ),
+    };
   });
-  const typeList = Array.from(byType.entries()).sort((a, b) => b[1] - a[1]);
-  const collectedTotal = typeList.reduce((s, [, v]) => s + v, 0);
 
   const byClass = new Map<string, { total: number; paid: number; pending: number }>();
   periodFees.forEach((r) => {
@@ -396,33 +501,44 @@ export default function Dashboard() {
 
       {/* One grid, so the cards of each row always have the same height */}
       <section className="grid grid-cols-[1fr_1fr_0.75fr] gap-3">
-        {/* Row 1, left: Total Fee Collection of the chosen date */}
-        <Link href={ROUTES.fees} className={clickCard + " col-start-1 row-start-1 flex h-full flex-col justify-center"}>
-          <div className="flex items-center gap-3">
-            <div className="grid size-14 shrink-0 place-items-center rounded-full bg-pink-100"><Wallet className="size-6 text-red-500" /></div>
-            <div className="min-w-0">
-              <h3 className="text-base font-semibold text-navy">Total Fee Collection</h3>
-              <div className="text-3xl font-bold text-navy">{loading ? "-" : money(totalCollected)}</div>
-              <p className="text-[0.65rem] text-slate-700">Fees collected {isToday ? "today" : "on " + dayShort} - {campus || "All campuses"}</p>
-            </div>
+        {/* Row 1, left: Total Fee Collection (with its own range dropdown) */}
+        <div className={clickCard + " col-start-1 row-start-1 flex h-full flex-col"}>
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <h3 className="text-base font-semibold text-navy">Total Fee Collection</h3>
+            <select className={field} value={colRange} onChange={(e) => setColRange(e.target.value)} aria-label="Select range">
+              <option value="day">{isToday ? "Today" : "Selected Date"}</option>
+              <option value="week">Last 7 Days</option>
+              <option value="month">This Month</option>
+              <option value="lastmonth">Last Month</option>
+              <option value="all">All Time</option>
+            </select>
           </div>
-          {/* the campus-wise bars are only useful when more than one campus is shown */}
-          {campusCollection.length > 1 && (
-            <div className="mt-3 flex flex-col gap-2">
-              {campusCollection.map((c, i) => (
-                <div key={c.name} className="text-xs">
-                  <div className="mb-0.5 flex justify-between text-navy">
-                    <span>{c.name}</span>
-                    <b>{money(c.amount)}</b>
-                  </div>
-                  <div className="h-1.5 overflow-hidden rounded-full bg-slate-100">
-                    <div className="h-full rounded-full" style={{ width: (c.amount / maxCampus) * 100 + "%", background: FEE_COLORS[i % FEE_COLORS.length] }} />
-                  </div>
-                </div>
-              ))}
+          <Link href={ROUTES.fees} className="flex flex-1 flex-col justify-center">
+            <div className="flex items-center gap-3">
+              <div className="grid size-14 shrink-0 place-items-center rounded-full bg-pink-100"><Wallet className="size-6 text-red-500" /></div>
+              <div className="min-w-0">
+                <div className="text-3xl font-bold text-navy">{loading ? "-" : money(totalCollected)}</div>
+                <p className="text-[0.65rem] text-slate-700">Fees collected {colText} - {campus || "All campuses"}</p>
+              </div>
             </div>
-          )}
-        </Link>
+            {/* the campus-wise bars are only useful when more than one campus is shown */}
+            {campusCollection.length > 1 && (
+              <div className="mt-3 flex flex-col gap-2">
+                {campusCollection.map((c, i) => (
+                  <div key={c.name} className="text-xs">
+                    <div className="mb-0.5 flex justify-between text-navy">
+                      <span>{c.name}</span>
+                      <b>{money(c.amount)}</b>
+                    </div>
+                    <div className="h-1.5 overflow-hidden rounded-full bg-slate-100">
+                      <div className="h-full rounded-full" style={{ width: (c.amount / maxCampus) * 100 + "%", background: FEE_COLORS[i % FEE_COLORS.length] }} />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Link>
+        </div>
 
         {/* Row 1, middle: Total Classes, Sections & Students */}
         <Link href={ROUTES.classes} className={clickCard + " col-start-2 row-start-1 flex h-full flex-col justify-center"}>
@@ -454,6 +570,15 @@ export default function Dashboard() {
             <div className={card + " shrink-0"}>
               <h3 className="mb-2 flex items-center gap-2 text-base font-semibold text-navy"><Zap className="size-4" /> Quick Actions</h3>
               <div className="flex flex-col gap-2">
+                {/* 1) Collect Fee: the main action, bigger and bold so it stands out */}
+                <Link href="/fee-management/collect" className="flex items-center gap-3 rounded-lg border-2 border-brand bg-blue-100 p-4 text-left shadow-sm transition hover:shadow-md">
+                  <span className="grid size-12 shrink-0 place-items-center rounded-lg bg-brand text-white"><FileText className="size-6" /></span>
+                  <div>
+                    <b className="block text-base font-bold text-navy">Collect Fee</b>
+                    <small className="block text-[0.7rem] font-medium leading-tight text-slate-800">Record and manage fee payments.</small>
+                  </div>
+                </Link>
+                {/* 2) Student Fee Months */}
                 <Link href={ROUTES.feeMonths} className="flex items-center gap-3 rounded-lg bg-violet-50 p-3 text-left">
                   <span className="grid size-10 shrink-0 place-items-center rounded-lg bg-violet-600 text-white"><Wallet className="size-5" /></span>
                   <div>
@@ -461,13 +586,7 @@ export default function Dashboard() {
                     <small className="block text-[0.65rem] leading-tight text-slate-700">See the paid and unpaid months of a student.</small>
                   </div>
                 </Link>
-                <Link href="/fee-management/collect" className="flex items-center gap-3 rounded-lg bg-blue-50 p-3 text-left">
-                  <span className="grid size-10 shrink-0 place-items-center rounded-lg bg-brand text-white"><FileText className="size-5" /></span>
-                  <div>
-                    <b className="block text-xs text-navy">Collect Fee</b>
-                    <small className="block text-[0.65rem] leading-tight text-slate-700">Record and manage fee payments.</small>
-                  </div>
-                </Link>
+                {/* 3) View Attendance */}
                 <Link href="/attendance" className="flex items-center gap-3 rounded-lg bg-emerald-50 p-3 text-left">
                   <span className="grid size-10 shrink-0 place-items-center rounded-lg bg-emerald-600 text-white"><Eye className="size-5" /></span>
                   <div>
@@ -500,28 +619,20 @@ export default function Dashboard() {
           </div>
         </div>
 
-        {/* Row 2: Collection by Fee Type | Student Attendance */}
-        <Link href={ROUTES.fees} className={clickCard + " col-start-1 row-start-2 flex h-full flex-col justify-center"}>
-          <h3 className="mb-2 flex items-center gap-2 text-base font-semibold text-navy"><GraduationCap className="size-4 text-brand" /> Collection by Fee Type</h3>
-          {!loading && typeList.length === 0 ? (
-            <p className="py-8 text-center text-xs text-slate-700">{period === "day" ? "No fees were collected on this date." : "No fees were collected in this period."}</p>
-          ) : (
-            <div className="flex items-center justify-around">
-              <Donut parts={typeList.map(([, v], i) => [v, FEE_COLORS[i % FEE_COLORS.length]] as [number, string])}>
-                <span className="text-[0.5rem] text-slate-700">Total</span>
-                <b className="block text-xs text-navy">{money(collectedTotal)}</b>
-              </Donut>
-              <ul className="space-y-1.5 text-[0.65rem]">
-                {typeList.map(([name, v], i) => (
-                  <li key={name} className="flex items-center gap-1.5">
-                    <i className="inline-block size-2.5 rounded-full" style={{ background: FEE_COLORS[i % FEE_COLORS.length] }} />
-                    {name} <b className="ml-auto pl-2">{Math.round(v).toLocaleString()} ({pctOf(v, collectedTotal).toFixed(0)}%)</b>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-        </Link>
+        {/* Row 2: Fee Collection Overview | Student Attendance */}
+        <div className={clickCard + " col-start-1 row-start-2 flex h-full flex-col"}>
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <h3 className="flex items-center gap-2 text-base font-semibold text-navy"><Zap className="size-4 text-brand" /> Fee Collection Overview</h3>
+            <select className={field} value={ovPeriod} onChange={(e) => setOvPeriod(e.target.value)} aria-label="Select months">
+              <option value="3">Last 3 Months</option>
+              <option value="6">Last 6 Months</option>
+              <option value="12">Last 12 Months</option>
+            </select>
+          </div>
+          <Link href={ROUTES.fees} className="block flex-1">
+            <OverviewChart data={ovData} names={ovCampuses.map((c) => c.name)} loading={loading} />
+          </Link>
+        </div>
         <div className="col-start-2 row-start-2">
           <AttendanceCard title="Student Attendance" icon={<Calendar className="size-4 text-brand" />} rows={studentAtt} today={todayIso} day={day} loading={loading} href={ROUTES.studentAttendance} />
         </div>
