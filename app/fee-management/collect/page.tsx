@@ -20,7 +20,7 @@ const card = "rounded-xl bg-white p-4 shadow-sm";
 const box = "flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-navy";
 const input = "rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs outline-none";
 const METHODS = ["Cash", "Bank Transfer", "EasyPaisa", "JazzCash", "Other"];
-// NOTE: the "remarks" column must exist in the student_fees table (see the SQL that comes with this file)
+// NOTE: the "remarks" column must exist in the student_fees table, and "is_free" in the students table
 const FEE_COLS = "id,student_id,student_name,grade,roll_no,campus,fee_type,period,amount,paid_amount,status,method,due_date,paid_date,receipt_no,remarks,created_at";
 const STUDENT_COLS = "id,name,father_name,father,grade,section,roll_no,roll_number,campus,class_name,status,registration_number,is_free";
 const SHOW_LIMIT = 100;
@@ -157,27 +157,31 @@ function typeRank(r: any) {
 }
 
 function statusLabel(r: any) {
-  return isPaid(r) ? "Paid" : paidOf(r) > 0 ? "Partial" : "Pending";
+  return isPaid(r) ? "Paid" : "Unpaid";
 }
 function statusPill(s: string) {
   if (s === "Paid") return "bg-emerald-100 text-emerald-700";
+  if (s === "Unpaid") return "bg-red-100 text-red-600";
   if (s === "Partial") return "bg-sky-100 text-sky-700";
   return "bg-amber-100 text-amber-700";
 }
 
-// overall status of a student: Paid = nothing pending, Partial = some money paid but some pending, Pending = nothing paid yet
-function overall(paid: number, pending: number, n: number): "Paid" | "Partial" | "Pending" | null {
+// overall status of a student: Paid = nothing pending, Unpaid = something is still pending
+function overall(paid: number, pending: number, n: number): "Paid" | "Unpaid" | null {
   if (!n) return null;
-  if (pending <= 0) return "Paid";
-  return paid > 0 ? "Partial" : "Pending";
+  // all fees paid = Paid. Anything still pending (even if part of it is paid) = Unpaid.
+  return pending <= 0 ? "Paid" : "Unpaid";
 }
-function Pill({ status }: { status: string | null }) {
+function Pill({ status, months = 0 }: { status: string | null; months?: number }) {
   if (!status) return <span className="shrink-0 rounded-md bg-slate-100 px-2 py-0.5 text-[0.65rem] text-slate-500">No Fee</span>;
-  return <span className={"shrink-0 rounded-md px-2 py-0.5 text-[0.65rem] font-medium " + statusPill(status)}>{status}</span>;
+  // an unpaid student shows how many months are pending, like "Unpaid (3 months)"
+  const text = status === "Unpaid" && months > 0 ? `Unpaid (${months} ${months === 1 ? "month" : "months"})` : status;
+  return <span className={"shrink-0 rounded-md px-2 py-0.5 text-[0.65rem] font-medium " + statusPill(status)}>{text}</span>;
 }
 
 // per-student totals: the monthly fee alone, and all 3 admission fees together
 interface Sum {
+  pm: number; // how many monthly fees are still pending
   paid: number;
   pending: number;
   n: number;
@@ -185,12 +189,13 @@ interface Sum {
   aPending: number;
   aN: number;
 }
-const emptySum = (): Sum => ({ paid: 0, pending: 0, n: 0, aPaid: 0, aPending: 0, aN: 0 });
+const emptySum = (): Sum => ({ pm: 0, paid: 0, pending: 0, n: 0, aPaid: 0, aPending: 0, aN: 0 });
 function addRow(c: Sum, r: any) {
   if (isMonthly(r)) {
     c.paid += paidOf(r);
     c.pending += pendingOf(r);
     c.n += 1;
+    if (pendingOf(r) > 0) c.pm += 1;
   }
   if (isAdmissionFee(r)) {
     c.aPaid += paidOf(r);
@@ -312,7 +317,7 @@ export default function CollectFee() {
     load();
   }, []);
 
-  // light summary of every student's fees, used for the Paid / Partial / Pending tag in the list
+  // light summary of every student's fees, used for the Paid / Unpaid tag in the list
   useEffect(() => {
     async function loadSummary() {
       const m: Record<string, Sum> = {};
@@ -337,6 +342,11 @@ export default function CollectFee() {
     if (!c) return null;
     // a New Admission student is judged by all 3 fees, everyone else by the monthly fee
     return isNewAdmissionStudent(s) ? overall(c.aPaid, c.aPending, c.aN) : overall(c.paid, c.pending, c.n);
+  };
+  // how many monthly fees of a student are still pending (for the Unpaid tag in the list)
+  const pendingMonthsOfStudent = (s: any) => {
+    const c = summary[String(s.id)] ?? summary["n:" + nameOf(s).trim().toLowerCase()];
+    return c ? c.pm : 0;
   };
 
   // After the print window closes, ask if the challan was really printed. Only then the payment is saved.
@@ -420,7 +430,7 @@ export default function CollectFee() {
     setAddMon("");
     setTxnId("");
     setShowAllFees(isNewAdmissionStudent(s));
-        // a Free student has no fees at all: no fee record is created or loaded
+    // a Free student has no fees at all: no fee record is created or loaded
     if (s.is_free) {
       setFees([]);
       setFeesLoading(false);
@@ -823,11 +833,14 @@ export default function CollectFee() {
                 className={"block w-full border-b border-slate-100 px-3 py-2 text-left text-xs hover:bg-blue-50 " + (student && String(student.id) === String(s.id) ? "bg-blue-50" : "")}
               >
                 <span className="flex items-center justify-between gap-2">
-                  <span className="font-medium text-navy">{nameOf(s)}</span>
-                                    {s.is_free ? (
+                  <span className="font-medium text-navy">
+                    {nameOf(s)}
+                    {fatherOf(s) ? <span className="font-normal text-muted"> | Father: {fatherOf(s)}</span> : null}
+                  </span>
+                  {s.is_free ? (
                     <span className="shrink-0 rounded-md bg-violet-100 px-2 py-0.5 text-[0.65rem] font-medium text-violet-700">Free</span>
                   ) : (
-                    <Pill status={statusOfStudent(s)} />
+                    <Pill status={statusOfStudent(s)} months={pendingMonthsOfStudent(s)} />
                   )}
                 </span>
                 <span className="text-muted">
@@ -844,7 +857,7 @@ export default function CollectFee() {
 
         {/* Fee panel */}
         <div className="flex flex-col gap-3">
-                    {!student || student.is_free ? (
+          {!student || student.is_free ? (
             <div className="rounded-xl bg-white p-12 text-center text-sm text-muted shadow-sm">
               {student?.is_free ? (
                 <div>
@@ -857,7 +870,11 @@ export default function CollectFee() {
                     Free student, has no fees.
                   </span>
                 </div>
-              ) : loading ? "Loading students..." : "Choose a student from the list to collect a fee."}
+              ) : loading ? (
+                "Loading students..."
+              ) : (
+                "Choose a student from the list to collect a fee."
+              )}
             </div>
           ) : (
             <>
@@ -865,7 +882,9 @@ export default function CollectFee() {
                 <div>
                   <h2 className="flex items-center gap-2 text-xl font-bold text-navy">
                     {nameOf(student)}
-                    {!feesLoading && <Pill status={overall(corePaid, corePending, coreFees.length)} />}
+                    {!feesLoading && (
+                      <Pill status={overall(corePaid, corePending, coreFees.length)} months={allUnpaid.filter(isMonthly).length} />
+                    )}
                   </h2>
                   <p className="text-xs text-muted">
                     Father: {fatherOf(student) || "-"}
