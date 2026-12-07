@@ -73,6 +73,38 @@ const fullRow: CSSProperties = { border: LINE, background: "#fff", padding: "3px
 
 const num = (n: number) => Math.round(Number(n) || 0).toLocaleString("en-US");
 
+// "Jul-26" or "July 2026" -> its month and year (so the months can be put in order)
+const MONTH_SHORT = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+function parseMonthName(s: string) {
+  const m = /^([A-Za-z]{3})[a-z]*[\s-]*'?(\d{2,4})$/.exec(s.trim());
+  if (!m) return null;
+  const mi = MONTH_SHORT.indexOf(m[1].toLowerCase());
+  if (mi < 0) return null;
+  let y = Number(m[2]);
+  if (y < 100) y += 2000;
+  return { y, m: mi, label: s.trim() };
+}
+// The pending months written on the voucher:
+// up to 3 months: every month by name, like "Oct-26, Nov-26 (2 months)"
+// more than 3 months: a range, like "Jan-26 - Jul-26 (7 months)"
+function pendingMonthsText(names: string[]): string {
+  if (!names.length) return "None";
+  const count = names.length;
+  const countText = ` (${count} ${count === 1 ? "month" : "months"})`;
+  if (count <= 3) return names.join(", ") + countText;
+  const items = names.map(parseMonthName);
+  if (items.some((p) => !p)) return `${names[0]} - ${names[names.length - 1]}${countText}`;
+  const list = (items as { y: number; m: number; label: string }[]).sort((a, b) => a.y * 12 + a.m - (b.y * 12 + b.m));
+  const runs: (typeof list)[] = [];
+  list.forEach((p) => {
+    const run = runs[runs.length - 1];
+    const last = run?.[run.length - 1];
+    if (last && last.y * 12 + last.m + 1 === p.y * 12 + p.m) run.push(p);
+    else runs.push([p]);
+  });
+  return runs.map((r) => (r.length === 1 ? r[0].label : `${r[0].label} - ${r[r.length - 1].label}`)).join(", ") + countText;
+}
+
 function L({ children, span, style }: { children: ReactNode; span?: number; style?: CSSProperties }) {
   return <td colSpan={span} style={{ ...labelStyle, ...style }}>{children}</td>;
 }
@@ -185,11 +217,9 @@ export function VoucherCard({
             <L>Campus</L>
             <V style={left}>{data.campus ? fixSpelling(data.campus) : "-"}</V>
           </tr>
-          <tr>
+                    <tr>
             <L>Due Date</L>
-            <V>{voucherDate(data.dueDate)}</V>
-            <L>Payment Date</L>
-            <V>{data.paymentDate ? voucherDate(data.paymentDate) : "-"}</V>
+            <V span={3} style={left}>{voucherDate(data.dueDate)}</V>
           </tr>
         </tbody>
       </table>
@@ -207,7 +237,7 @@ export function VoucherCard({
         <tbody>
           <tr>
             <L>{data.feeLabel || `${data.feeMonth} Fee`}:</L>
-            <V>{num(data.tuitionFee)}</V>
+                        <V style={{ fontWeight: 700, fontSize: 14 }}>{num(data.tuitionFee)}</V>
             <L>Pending Fee:</L>
             <V>{num(data.dueAmount)}</V>
             <L>Arrears/Fine:</L>
@@ -223,7 +253,7 @@ export function VoucherCard({
           ))}
           <tr>
             <L>Pending Months:</L>
-            <V span={3} style={{ textAlign: "left" }}>{data.pendingMonthNames.length ? data.pendingMonthNames.join(", ") : "None"}</V>
+            <V span={3} style={{ textAlign: "left" }}>{pendingMonthsText(data.pendingMonthNames)}</V>
             <L>{data.totalLabel || "Total Payable:"}</L>
             <V style={{ fontSize: 16, fontWeight: 700, color: TEXT, background: SOFT_BG }}>Rs. {num(data.total)}</V>
           </tr>
