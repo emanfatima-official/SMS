@@ -78,6 +78,22 @@ function pageList(total: number, current: number): (number | string)[] {
   return out;
 }
 
+// the database returns at most 1000 rows per request, so a whole table is read page by page
+async function fetchAll(table: string): Promise<{ rows: any[]; error: string }> {
+  const rows: any[] = [];
+  for (let p = 0; p < 100; p++) {
+    const { data, error } = await supabase
+      .from(table)
+      .select("*")
+      .order("id")
+      .range(p * 1000, p * 1000 + 999);
+    if (error) return { rows, error: table + ": " + error.message };
+    rows.push(...(data || []));
+    if (!data || data.length < 1000) break;
+  }
+  return { rows, error: "" };
+}
+
 const amountOf = (r: any) => Number(r.amount || 0);
 const paidOf = (r: any) => Number(r.paid_amount || 0);
 const pendingOf = (r: any) => Math.max(0, amountOf(r) - paidOf(r));
@@ -114,6 +130,7 @@ export default function FeeReports() {
   const [fees, setFees] = useState<any[]>([]);
   const [students, setStudents] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadErr, setLoadErr] = useState("");
   const [draft, setDraft] = useState<Filters>(initial);
   const [applied, setApplied] = useState<Filters>(initial);
   const [page, setPage] = useState(1);
@@ -133,10 +150,15 @@ export default function FeeReports() {
 
   useEffect(() => {
     async function load() {
-      const [f, s] = await Promise.all([supabase.from("student_fees").select("*"), supabase.from("students").select("*")]);
-      if (f.error) console.log(f.error);
-      setFees(f.data || []);
-      setStudents(s.data || []);
+      // both tables are read completely (page by page), not only the first 1000 rows
+      const [f, s] = await Promise.all([fetchAll("student_fees"), fetchAll("students")]);
+      const errs = [f.error, s.error].filter(Boolean);
+      if (errs.length) {
+        console.log(errs);
+        setLoadErr(errs.join(" | "));
+      }
+      setFees(f.rows);
+      setStudents(s.rows);
       setLoading(false);
     }
     load();
@@ -387,6 +409,10 @@ export default function FeeReports() {
           </Link>
         </div>
       </section>
+
+      {loadErr && (
+        <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700">Some data could not be loaded: {loadErr}</div>
+      )}
 
       {showDaily && <DailyCollection />}
 
