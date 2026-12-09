@@ -39,6 +39,8 @@ function fmtDate(s: unknown) {
   const d = new Date(v + "T12:00:00");
   return !v || isNaN(d.getTime()) ? "-" : d.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
 }
+// the campus name with the correct spelling ("Badar Colony")
+const campusText = (c: unknown) => String(c ?? "").replace(/bader/gi, "Badar");
 
 const nameOf = (s: any) => String(s?.name ?? "Unnamed student");
 const fatherOf = (s: any) => String(s?.father_name ?? s?.father ?? "");
@@ -188,8 +190,9 @@ interface Sum {
   aPaid: number;
   aPending: number;
   aN: number;
+  remark: string; // the remark written on the pending fees of the student (like "will pay in February")
 }
-const emptySum = (): Sum => ({ pm: 0, paid: 0, pending: 0, n: 0, aPaid: 0, aPending: 0, aN: 0 });
+const emptySum = (): Sum => ({ pm: 0, paid: 0, pending: 0, n: 0, aPaid: 0, aPending: 0, aN: 0, remark: "" });
 function addRow(c: Sum, r: any) {
   if (isMonthly(r)) {
     c.paid += paidOf(r);
@@ -201,6 +204,8 @@ function addRow(c: Sum, r: any) {
     c.aPaid += paidOf(r);
     c.aPending += pendingOf(r);
     c.aN += 1;
+    // the remark of a pending fee is shown with the student
+    if (!c.remark && pendingOf(r) > 0 && String(r.remarks ?? "").trim()) c.remark = String(r.remarks).trim();
   }
 }
 
@@ -237,8 +242,6 @@ export default function CollectFee() {
   const [method, setMethod] = useState("Cash");
   const [txnId, setTxnId] = useState("");
   const [busy, setBusy] = useState(false);
-  const [confirmOpen, setConfirmOpen] = useState(false);
-  const [amountText, setAmountText] = useState("");
   // the date the fee is received (default: today). It is saved in the database and printed on the challan.
   const [payDate, setPayDate] = useState(toISO(new Date()));
   // pending fees that the user UNTICKED (all pending fees are ticked by default)
@@ -254,17 +257,18 @@ export default function CollectFee() {
   const [addMon, setAddMon] = useState("");
   const addYm = addMon ? `${addYear}-${addMon}` : "";
   const thisYear = new Date().getFullYear();
+  // the month that is running now (like "2026-12"): its row is highlighted in the table
+  const currentYm = toISO(new Date()).slice(0, 7);
   const yearOptions = Array.from({ length: 7 }, (_, i) => String(thisYear - 1 + i));
   const monthNames = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
-  // ---- edit on the spot ----
-  // fee amounts changed on this screen (a discount, for example). They are saved together with the payment.
-  const [feeEdits, setFeeEdits] = useState<Record<string, number>>({});
-  const [editRowId, setEditRowId] = useState("");
-  const [editVal, setEditVal] = useState("");
-  // remarks the clerk writes against a fee. They are saved on the fee record together with the payment.
-  const [remarks, setRemarks] = useState<Record<string, string>>({});
-  const remarkValue = (r: any) => remarks[String(r.id)] ?? String(r.remarks ?? "");
+  // ---- remarks ----
+  // ONE remark for the pending fees of the student (for example "will pay in February").
+  // It can be saved on its own with the "Save Remarks" button, without collecting any fee.
+  // the remark of each pending month, typed in the Remarks column of the table (key = fee record id)
+  const [rowRemarks, setRowRemarks] = useState<Record<string, string>>({});
+  const [remarkBusy, setRemarkBusy] = useState(false);
+  const [remarkMsg, setRemarkMsg] = useState("");
   // edit the name and father name of the student
   const [studentEditOpen, setStudentEditOpen] = useState(false);
   const [editName, setEditName] = useState("");
@@ -285,6 +289,8 @@ export default function CollectFee() {
   const [showAllFees, setShowAllFees] = useState(false);
 
   const [summary, setSummary] = useState<Record<string, Sum>>({});
+  // at which campus each paid fee was collected, by receipt number
+  const [collectedAt, setCollectedAt] = useState<Record<string, string>>({});
 
   // fee records are created automatically only for the user's own campus (the admin: every campus)
   const ownsStudent = (s: any) => isAdmin || sameText(s?.campus, myCampus);
@@ -317,14 +323,14 @@ export default function CollectFee() {
     load();
   }, []);
 
-  // light summary of every student's fees, used for the Paid / Unpaid tag in the list
+  // light summary of every student's fees, used for the Paid / Unpaid tag and the remark in the list
   useEffect(() => {
     async function loadSummary() {
       const m: Record<string, Sum> = {};
       for (let p = 0; p < 50; p++) {
         const { data, error: err } = await supabase
           .from("student_fees")
-          .select("student_id,student_name,fee_type,amount,paid_amount,status")
+          .select("student_id,student_name,fee_type,amount,paid_amount,status,remarks")
           .range(p * 1000, p * 1000 + 999);
         if (err) break;
         (data || []).filter(isAdmissionFee).forEach((r: any) => {
@@ -347,6 +353,11 @@ export default function CollectFee() {
   const pendingMonthsOfStudent = (s: any) => {
     const c = summary[String(s.id)] ?? summary["n:" + nameOf(s).trim().toLowerCase()];
     return c ? c.pm : 0;
+  };
+  // the remark written on the pending fees of a student (shown under the student in the list)
+  const remarkOfStudent = (s: any) => {
+    const c = summary[String(s.id)] ?? summary["n:" + nameOf(s).trim().toLowerCase()];
+    return c ? c.remark : "";
   };
 
   // After the print window closes, ask if the challan was really printed. Only then the payment is saved.
@@ -375,11 +386,32 @@ export default function CollectFee() {
     if (a.error) setError(a.error.message);
     const rows = [...(a.data || []), ...(b.data || [])].sort((x: any, y: any) => (dateOf(x) < dateOf(y) ? -1 : 1));
     setFees(rows);
+    const rm: Record<string, string> = {};
+    rows.forEach((r: any) => {
+      if (String(r.remarks ?? "").trim()) rm[String(r.id)] = String(r.remarks).trim();
+    });
+    setRowRemarks(rm);
     const sum = emptySum();
     rows.forEach((r: any) => addRow(sum, r));
     setSummary((prev) => ({ ...prev, [String(s.id)]: sum }));
+    await loadCollectedAt(rows);
     setFeesLoading(false);
     return rows;
+  }
+
+  // at which campus each paid fee was collected (from the collection records, by receipt number)
+  async function loadCollectedAt(rows: any[]) {
+    const receipts = Array.from(new Set(rows.filter((r) => paidOf(r) > 0 && r.receipt_no).map((r) => String(r.receipt_no))));
+    if (receipts.length === 0) {
+      setCollectedAt({});
+      return;
+    }
+    const { data } = await supabase.from("fee_collections").select("receipt_no,collected_campus").in("receipt_no", receipts);
+    const m: Record<string, string> = {};
+    (data || []).forEach((c: any) => {
+      if (c.receipt_no && c.collected_campus) m[String(c.receipt_no)] = String(c.collected_campus);
+    });
+    setCollectedAt(m);
   }
 
   async function loadStructure(s: any) {
@@ -422,9 +454,8 @@ export default function CollectFee() {
     setStudentFee(0);
     setExtraMonths([]);
     setSkipIds([]);
-    setFeeEdits({});
-    setRemarks({});
-    setEditRowId("");
+    setRowRemarks({});
+    setRemarkMsg("");
     setStudentEditOpen(false);
     setPayDate(toISO(new Date()));
     setAddMon("");
@@ -506,33 +537,8 @@ export default function CollectFee() {
     setAddMon("");
   }
 
-  // ---------- Edit the amount of one fee (a discount, for example) ----------
-  function startFeeEdit(r: any) {
-    setError("");
-    setEditRowId(String(r.id));
-    setEditVal(String(amountOf(r)));
-  }
-  function applyFeeEdit(r: any) {
-    const v = Math.round(Number(editVal));
-    if (!Number.isFinite(v) || v <= 0) return setError("Please enter a valid fee amount.");
-    if (v <= paidOf(r)) return setError(`This fee already has ${money(paidOf(r))} paid, so the new amount must be more than that.`);
-    setError("");
-    setFeeEdits((p) => ({ ...p, [String(r.id)]: v }));
-    setEditRowId("");
-  }
-  function resetFeeEdit(id: string) {
-    setFeeEdits((p) => {
-      const n = { ...p };
-      delete n[id];
-      return n;
-    });
-  }
-
   // New Admission student: all 3 fees. Any other student: only the Monthly Fee.
-  // A fee amount edited on this screen is used here, so the totals and the challan follow it.
-  const withEdit = (r: any) => (feeEdits[String(r.id)] != null ? { ...r, amount: feeEdits[String(r.id)] } : r);
   const shown = [...fees, ...virtualRows]
-    .map(withEdit)
     .filter((r) => (showAllFees ? isAdmissionFee(r) : isMonthly(r)))
     .sort((x, y) => typeRank(x) - typeRank(y) || (dateOf(x) < dateOf(y) ? -1 : 1));
   const allUnpaid = shown.filter((r) => pendingOf(r) > 0);
@@ -544,8 +550,38 @@ export default function CollectFee() {
   const corePaid = totalPaid;
   const corePending = totalPending;
   const coreFees = shown;
-  // what the popup shows for the amount typed (full or part payment)
-  const preview = splitPayment(unpaid.map(pendingOf), amountText.trim() === "" ? NaN : Number(amountText));
+  // the remark that is already saved on the pending fees of the picked student
+  const savedRemark = allUnpaid.map((r) => String(r.remarks ?? "").trim()).find(Boolean) || "";
+
+  // ---------- Save the remarks of the pending months on their own (no fee is collected) ----------
+  async function saveRemarks() {
+    if (!student) return;
+    if (!canCollect) return setError("You do not have permission to change this student.");
+    // the pending months that are saved in the database (an advance month that is not saved yet has no record)
+    const rowsToSave = allUnpaid.filter((r) => !r.virtual);
+    if (rowsToSave.length === 0) return setError("This student has no pending fee to write a remark on.");
+    setError("");
+    setRemarkMsg("");
+    setRemarkBusy(true);
+    let changed = 0;
+    for (const r of rowsToSave) {
+      const text = (rowRemarks[String(r.id)] ?? "").trim();
+      if (text === String(r.remarks ?? "").trim()) continue;
+      const { error: rmErr } = await supabase
+        .from("student_fees")
+        .update({ remarks: text || null })
+        .eq("id", r.id);
+      if (rmErr) {
+        setRemarkBusy(false);
+        return setError("Could not save the remarks: " + rmErr.message);
+      }
+      changed++;
+    }
+    // read the fees again, so the remarks also show in the student list
+    await loadFees(student);
+    setRemarkMsg(changed > 0 ? "Remarks saved." : "No change to save.");
+    setRemarkBusy(false);
+  }
 
   // ---------- Step 1: show the challan. NOTHING is saved yet. ----------
   async function preparePreview() {
@@ -555,7 +591,8 @@ export default function CollectFee() {
     const txnErr = transactionIdError(method, txnId);
     if (txnErr) return setError(txnErr);
     if (unpaid.length === 0) return setError(showAllFees ? "This student has no pending fees." : "This student has no pending monthly fee.");
-    const split = splitPayment(unpaid.map(pendingOf), amountText.trim() === "" ? NaN : Number(amountText));
+    // the full amount of the ticked fees is collected
+    const split = splitPayment(unpaid.map(pendingOf), payTotal);
     if (!split.ok) return setError(split.error);
     setBusy(true);
     const today = /^\d{4}-\d{2}-\d{2}$/.test(payDate) ? payDate : toISO(new Date());
@@ -586,7 +623,6 @@ export default function CollectFee() {
       balance: split.remaining > 0 ? split.remaining : undefined,
       paidDate: today,
     });
-    setConfirmOpen(false);
     setBusy(false);
   }
 
@@ -627,18 +663,9 @@ export default function CollectFee() {
     let rowsToPay = draft.rows;
     const no = "FT-" + Date.now().toString().slice(-7);
 
-    // the remarks written by the clerk (same order as the fees that are paid now)
-    const remarkTexts = rowsToPay.map((x) => remarkValue(x.row).trim());
+    // the remark written in the remarks box is saved on the fees that are paid now
+    const remarkTexts = rowsToPay.map((x) => (rowRemarks[String(x.row.id)] ?? "").trim());
     const oldRemarks = rowsToPay.map((x) => String(x.row.remarks ?? "").trim());
-
-    // 1) a fee amount that was edited on this screen (a discount) is saved first
-    for (const x of rowsToPay.filter((r) => !r.row.virtual && feeEdits[String(r.row.id)] != null)) {
-      const { error: amtErr } = await supabase.from("student_fees").update({ amount: amountOf(x.row) }).eq("id", x.row.id);
-      if (amtErr) {
-        setBusy(false);
-        return setError("Could not save the edited fee amount: " + amtErr.message);
-      }
-    }
 
     // 2) the advance months that really get money now are saved as real fee records
     const createdByMonth = new Map<string, any>();
@@ -694,7 +721,7 @@ export default function CollectFee() {
       return;
     }
 
-    // 3b) the remarks of the clerk are saved on the fee records
+    // 3b) the remarks are saved on the fee records
     for (let i = 0; i < rowsToPay.length; i++) {
       if (remarkTexts[i] === oldRemarks[i]) continue;
       const { error: rmErr } = await supabase
@@ -708,7 +735,7 @@ export default function CollectFee() {
     }
 
     // read the fees again
-    await loadFees(student);
+    const fresh = await loadFees(student);
 
     // record who took the fee and at which campus (shown, read-only, in Fee Management)
     if (profile) {
@@ -726,6 +753,9 @@ export default function CollectFee() {
       );
       if (collectErr) setError("Fee was collected, but the collection record could not be saved: " + collectErr.message);
     }
+
+    // the campus where the fee was just collected is shown in the table
+    await loadCollectedAt(fresh);
 
     // The admission is approved only when ALL Registration Fee and Annual Charges records are fully paid.
     let approved = false;
@@ -750,13 +780,6 @@ export default function CollectFee() {
       }
     }
 
-    // the edits and remarks of the fees that were just paid are done
-    setFeeEdits((prev) => {
-      const n = { ...prev };
-      draft.rows.forEach((x) => delete n[String(x.row.id)]);
-      return n;
-    });
-    setRemarks({});
     setDone({ total, approved, remaining });
     setDraft(null);
     setPrintStarted(false);
@@ -849,6 +872,10 @@ export default function CollectFee() {
                   {s.registration_number ? " | Reg " + s.registration_number : ""}
                   {s.campus ? " | " + s.campus : ""}
                 </span>
+                {/* the remark written for the pending fees of this student */}
+                {!s.is_free && remarkOfStudent(s) && (
+                  <span className="mt-0.5 block text-[0.68rem] font-medium text-amber-700">Remarks: {remarkOfStudent(s)}</span>
+                )}
               </button>
             ))}
             {filtered.length > SHOW_LIMIT && <div className="p-2 text-center text-[0.7rem] text-muted">Showing the first {SHOW_LIMIT}. Type a name or choose a class to narrow the list.</div>}
@@ -893,6 +920,8 @@ export default function CollectFee() {
                     {student.grade || "Class -"}
                     {student.section ? " - Section " + student.section : ""} | {student.campus || "No campus"}
                   </p>
+                  {/* the saved remark of the pending fees */}
+                  {savedRemark && <p className="mt-0.5 text-xs font-medium text-amber-700">Remarks: {savedRemark}</p>}
                   {canCollect && !previewing && !studentEditOpen && (
                     <button type="button" onClick={openStudentEdit} className="mt-1 flex items-center gap-1 text-xs font-medium text-brand hover:underline">
                       <Pencil className="size-3" /> Edit Student Name / Father Name
@@ -989,12 +1018,12 @@ export default function CollectFee() {
                         <table className="w-full text-left text-xs">
                           <thead>
                             <tr className="bg-blue-50 text-brand">
-                              {["", "Fee", "Amount", "Paid", "Pending", "Status", "Remarks"].map((h) => <th key={h || "tick"} className="px-2 py-1.5 font-normal">{h}</th>)}
+                              {["", "Fee Month", "Amount", "Payment Date", "Campus", "Status", "Remarks"].map((h) => <th key={h || "tick"} className="whitespace-nowrap px-2 py-1.5 font-normal">{h}</th>)}
                             </tr>
                           </thead>
                           <tbody>
                             {shown.map((r) => (
-                              <tr key={r.id} className="border-b border-slate-100">
+                              <tr key={r.id} className={"border-b " + (isMonthly(r) && monthKey(r) === currentYm ? "border-amber-300 bg-amber-100/70 font-semibold" : "border-slate-100")}>
                                 <td className="px-2 py-2">
                                   {canCollect && pendingOf(r) > 0 ? (
                                     <input
@@ -1008,6 +1037,9 @@ export default function CollectFee() {
                                 </td>
                                 <td className="px-2 py-2">
                                   {rowName(r)}
+                                  {isMonthly(r) && monthKey(r) === currentYm && (
+                                    <span className="ml-1 rounded-full bg-amber-500 px-1.5 py-0.5 text-[0.6rem] font-medium text-white">Current</span>
+                                  )}
                                   {r.virtual && <span className="ml-1 rounded-full bg-violet-100 px-1.5 py-0.5 text-[0.6rem] text-violet-700">Advance</span>}
                                   {r.virtual && !previewing && (
                                     <button
@@ -1021,54 +1053,33 @@ export default function CollectFee() {
                                   )}
                                 </td>
                                 <td className="px-2 py-2">
-                                  {editRowId === String(r.id) ? (
-                                    <span className="flex items-center gap-1">
-                                      <input
-                                        type="number"
-                                        min={1}
-                                        step={1}
-                                        autoFocus
-                                        className={input + " w-20"}
-                                        value={editVal}
-                                        onChange={(e) => setEditVal(e.target.value)}
-                                      />
-                                      <button type="button" title="Apply" onClick={() => applyFeeEdit(r)} className="font-bold text-emerald-600 hover:opacity-70">✓</button>
-                                      <button type="button" title="Cancel" onClick={() => setEditRowId("")} className="text-red-500 hover:opacity-70">✕</button>
-                                    </span>
-                                  ) : (
-                                    <span className="flex items-center gap-1.5">
-                                      {money(amountOf(r))}
-                                      {feeEdits[String(r.id)] != null && (
-                                        <span className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[0.6rem] text-amber-700">Edited</span>
-                                      )}
-                                      {feeEdits[String(r.id)] != null && !previewing && (
-                                        <button type="button" title="Undo the edit" onClick={() => resetFeeEdit(String(r.id))} className="text-[0.65rem] text-slate-600 underline">
-                                          undo
-                                        </button>
-                                      )}
-                                      {canCollect && pendingOf(r) > 0 && !previewing && (
-                                        <button type="button" title="Edit the fee (discount)" onClick={() => startFeeEdit(r)} className="text-brand hover:opacity-70">
-                                          <Pencil className="size-3" />
-                                        </button>
-                                      )}
-                                    </span>
+                                  {money(amountOf(r))}
+                                  {paidOf(r) > 0 && pendingOf(r) > 0 && (
+                                    <span className="block text-[0.65rem] text-red-500">Pending {money(pendingOf(r))}</span>
                                   )}
                                 </td>
-                                <td className="px-2 py-2">{money(paidOf(r))}</td>
-                                <td className="px-2 py-2">{money(pendingOf(r))}</td>
-                                <td className="px-2 py-2"><span className={"rounded-md px-2 py-0.5 " + statusPill(statusLabel(r))}>{statusLabel(r)}</span></td>
+                                <td className="whitespace-nowrap px-2 py-2">{paidOf(r) > 0 && r.paid_date ? fmtDate(r.paid_date) : "-"}</td>
                                 <td className="px-2 py-2">
-                                  {canCollect && pendingOf(r) > 0 && !previewing ? (
+                                  {paidOf(r) > 0 ? campusText(collectedAt[String(r.receipt_no)] || (r.receipt_no ? r.campus : "")) || "-" : "-"}
+                                </td>
+                                <td className="px-2 py-2"><span className={"rounded-md px-2 py-0.5 " + statusPill(statusLabel(r))}>{statusLabel(r)}</span></td>
+                                <td className="px-2 py-2 text-slate-700">
+                                  {canCollect && pendingOf(r) > 0 ? (
                                     <input
                                       type="text"
                                       maxLength={200}
-                                      className={input + " w-40"}
-                                      placeholder="Remarks"
-                                      value={remarkValue(r)}
-                                      onChange={(e) => setRemarks((p) => ({ ...p, [String(r.id)]: e.target.value }))}
+                                      disabled={previewing || !!r.virtual}
+                                      className={input + " w-44 py-1.5"}
+                                      placeholder={r.virtual ? "-" : "Remarks"}
+                                      value={rowRemarks[String(r.id)] ?? ""}
+                                      onChange={(e) => {
+                                        const v = e.target.value;
+                                        setRowRemarks((p) => ({ ...p, [String(r.id)]: v }));
+                                        setRemarkMsg("");
+                                      }}
                                     />
                                   ) : (
-                                    <span className="text-slate-700">{remarkValue(r)}</span>
+                                    String(r.remarks ?? "").trim() || "-"
                                   )}
                                 </td>
                               </tr>
@@ -1123,6 +1134,22 @@ export default function CollectFee() {
                         </label>
                       )}
                     </div>
+
+                    {/* the remarks are typed in the Remarks column of the table; this button saves them without collecting any fee */}
+                    <div className="flex min-w-64 flex-col justify-end gap-1 text-xs text-navy">
+                      <span className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={remarkBusy || previewing}
+                          onClick={saveRemarks}
+                          className="rounded-lg border border-brand px-3 py-1.5 text-xs font-medium text-brand hover:bg-blue-50 disabled:opacity-50"
+                        >
+                          {remarkBusy ? "Saving..." : "Save Remarks"}
+                        </button>
+                        {remarkMsg && <span className="font-medium text-emerald-700">{remarkMsg}</span>}
+                      </span>
+                    </div>
+
                     <div className="text-xs"><span className="block text-muted">Selected total</span><b className="text-xl text-navy">{money(payTotal)}</b></div>
                   </div>
                   <button
@@ -1133,8 +1160,7 @@ export default function CollectFee() {
                       if (txnErr) return setError(txnErr);
                       if (!payDate || payDate > toISO(new Date())) return setError("Please choose a valid payment date (it cannot be in the future).");
                       setError("");
-                      setAmountText(String(payTotal));
-                      setConfirmOpen(true);
+                      preparePreview();
                     }}
                     className="rounded-lg bg-brand px-8 py-3 text-sm font-medium text-white hover:opacity-90 disabled:opacity-50"
                   >
@@ -1184,36 +1210,6 @@ export default function CollectFee() {
               )}
 
               {error && <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700">{error}</div>}
-
-              {/* step 1 popup: the amount received. After Confirm the challan preview opens (nothing is saved yet). */}
-              {confirmOpen && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-                  <div className="w-full max-w-md rounded-xl bg-white p-5 shadow-lg">
-                    <h3 className="text-base font-semibold text-navy">Receive Payment</h3>
-                    <p className="mt-1 text-xs text-muted">{nameOf(student)} - {method}{needsTransactionId(method) ? " - Transaction ID " + txnId.trim() : ""} - {fmtDate(payDate)}</p>
-                    <div className="mt-4 flex items-center justify-between text-sm">
-                      <span className="text-muted">Selected total</span>
-                      <b className="text-navy">{money(payTotal)}</b>
-                    </div>
-                    <label className="mt-3 flex flex-col gap-1 text-xs text-navy">Amount received (Rs.)
-                      <input type="number" min={1} step={1} autoFocus className={input + " py-2 text-base"} value={amountText} onChange={(e) => setAmountText(e.target.value)} />
-                    </label>
-                    {preview.ok ? (
-                      <div className={"mt-3 rounded-lg p-3 text-sm " + (preview.partial ? "bg-sky-50 text-sky-800" : "bg-emerald-50 text-emerald-800")}>
-                        {preview.partial ? <>Part payment. <b>{money(preview.remaining)}</b> will stay pending.</> : "Full payment. Nothing will stay pending."}
-                      </div>
-                    ) : (
-                      <div className="mt-3 rounded-lg bg-red-50 p-3 text-xs text-red-700">{preview.error}</div>
-                    )}
-                    <p className="mt-3 text-[0.7rem] text-muted">The challan opens in a preview first. The fee is saved as paid only after the challan is printed.</p>
-                    {error && <div className="mt-3 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700">{error}</div>}
-                    <div className="mt-4 flex justify-end gap-2">
-                      <button type="button" disabled={busy} onClick={() => setConfirmOpen(false)} className="rounded-lg border border-slate-300 px-4 py-2 text-sm text-navy hover:bg-slate-50 disabled:opacity-50">Cancel</button>
-                      <button type="button" disabled={busy || !preview.ok} onClick={preparePreview} className="rounded-lg bg-brand px-6 py-2 text-sm font-medium text-white hover:opacity-90 disabled:opacity-50">{busy ? "Please wait..." : "Preview Challan"}</button>
-                    </div>
-                  </div>
-                </div>
-              )}
 
               {/* step 3 popup: shown when the print window closes */}
               {askSave && draft && (
