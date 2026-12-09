@@ -39,6 +39,13 @@ const money = (n: number) => "Rs. " + Math.round(n).toLocaleString("en-US");
 const pctOf = (n: number, t: number) => (t ? (n / t) * 100 : 0);
 const toISO = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 const gradeKey = (g: unknown) => (/^\d+$/.test(String(g ?? "").trim()) ? "Grade " + String(g).trim() : String(g ?? "").trim());
+// the campus name as it is shown in the activity list: "Badar Colony", "Abbas Park", "Mega Road"
+const campusShort = (c: unknown) => String(c ?? "").replace(/bader/gi, "Badar").replace(/\s*campus\s*$/i, "").trim();
+// each campus has the same color as in the Fee Collection Overview chart
+const campusColor = (c: unknown) => {
+  const i = campusList.findIndex((x) => norm(campusShort(x.name)) === norm(campusShort(c)));
+  return FEE_COLORS[(i < 0 ? 0 : i) % FEE_COLORS.length];
+};
 const feeDate = (r: any) => String(r.due_date || r.created_at || "").slice(0, 10);
 const pendingOf = (r: any) =>
   norm(r.status) === "paid" || (num(r.amount) > 0 && num(r.paid_amount) >= num(r.amount)) ? 0 : Math.max(0, num(r.amount) - num(r.paid_amount));
@@ -214,7 +221,7 @@ function OverviewChart({ data, names, loading }: { data: { key: string; label: s
   );
 }
 
-interface Activity { title: string; name: string; ts: string; hasTime: boolean; tag: string; tagColor: string }
+interface Activity { title: string; name: string; ts: string; hasTime: boolean; tag: string; tagColor: string; campus: string }
 
 export default function Dashboard() {
   // who is logged in: the admin starts on All Campuses, a campus user starts on their own campus.
@@ -392,15 +399,15 @@ export default function Dashboard() {
 
   // ---------- Recent activity of the chosen date (real records) ----------
   const activity: Activity[] = [];
-  const receipts = new Map<string, { name: string; grade: string; total: number; date: string }>();
+  const receipts = new Map<string, { name: string; grade: string; total: number; date: string; campus: string }>();
   fees.filter((r) => inCampus(r) && r.paid_date && num(r.paid_amount) > 0).forEach((r) => {
     const k = r.receipt_no || r.id;
-    const cur = receipts.get(k) || { name: r.student_name, grade: gradeKey(r.grade), total: 0, date: String(r.paid_date) };
+    const cur = receipts.get(k) || { name: r.student_name, grade: gradeKey(r.grade), total: 0, date: String(r.paid_date), campus: String(r.campus ?? "") };
     cur.total += num(r.paid_amount);
     receipts.set(k, cur);
   });
   receipts.forEach((r) =>
-    activity.push({ title: "Fee Received", name: `${r.name} (${r.grade || "-"}) - ${money(r.total)}`, ts: r.date, hasTime: false, tag: "Paid", tagColor: "bg-emerald-100 text-emerald-700" })
+    activity.push({ title: "Fee Received", name: `${r.name} (${r.grade || "-"}) - ${money(r.total)}`, ts: r.date, hasTime: false, tag: "Paid", tagColor: "bg-emerald-100 text-emerald-700", campus: r.campus })
   );
   apps.filter(inCampus).forEach((a) =>
     activity.push({
@@ -410,10 +417,11 @@ export default function Dashboard() {
       hasTime: true,
       tag: a.status === "Approved" ? "Admitted" : a.status || "Pending",
       tagColor: a.status === "Approved" ? "bg-blue-100 text-brand" : "bg-violet-100 text-violet-700",
+      campus: String(a.campus ?? ""),
     })
   );
   teachers.filter(inCampus).forEach((t) =>
-    activity.push({ title: "New Teacher Added", name: String(t.name ?? t.full_name ?? t.teacher_name ?? "Teacher"), ts: String(t.created_at || ""), hasTime: true, tag: "Staff", tagColor: "bg-blue-100 text-brand" })
+    activity.push({ title: "New Teacher Added", name: String(t.name ?? t.full_name ?? t.teacher_name ?? "Teacher"), ts: String(t.created_at || ""), hasTime: true, tag: "Staff", tagColor: "bg-blue-100 text-brand", campus: String(t.campus ?? "") })
   );
   // the local date of an activity (a time stamp is converted to the local date, so night entries stay on the right day)
   const activityDay = (a: Activity) => {
@@ -604,9 +612,18 @@ export default function Dashboard() {
                 {!loading && recent.length === 0 && <p className="py-4 text-center text-xs text-slate-700">No activity on this date.</p>}
                 {recent.map((a, i) => (
                   <div key={i} className="flex items-start justify-between gap-2 border-b border-slate-100 py-2 text-xs last:border-0">
-                    <div>
+                    <div className="min-w-0">
                       <b className="text-navy">{a.title}</b>
                       <div className="text-[0.65rem] text-slate-700">{a.name}</div>
+                      {/* the admin sees at which campus each activity happened */}
+                      {isAdmin && a.campus && (
+                        <span
+                          className="mt-1 inline-block rounded-full px-2 py-0.5 text-[0.6rem] font-medium"
+                          style={{ background: campusColor(a.campus) + "22", color: campusColor(a.campus) }}
+                        >
+                          {campusShort(a.campus)}
+                        </span>
+                      )}
                     </div>
                     <div className="text-right">
                       <div className="whitespace-pre-line text-[0.6rem] text-slate-700">{fmtWhen(a)}</div>
