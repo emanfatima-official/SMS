@@ -3,10 +3,10 @@
 
 import { useState, useEffect } from "react";
 import Link from "next/link";
-import { Bell, Building2, Calendar, ChevronDown, Zap, FileText, Eye, User, Wallet, Receipt, Lock } from "lucide-react";
+import { Bell, Building2, Calendar, ChevronDown, Zap, FileText, Eye, User, Users, Wallet, Receipt, Lock, X, Search } from "lucide-react";
 import { campuses } from "@/components/campusData";
 import { supabase } from "@/components/supabaseClient";
-import { GRADES } from "@/components/gradeData";
+import { GRADES, normGrade } from "@/components/gradeData";
 import { useProfile } from "@/components/profileContext";
 
 const card = "rounded-xl bg-white p-3 shadow-sm";
@@ -20,6 +20,14 @@ const PERIODS = [
   { v: "3", t: "Last 3 Months" },
   { v: "6", t: "Last 6 Months" },
   { v: "12", t: "Last 12 Months" },
+  { v: "all", t: "All Time" },
+];
+// the ranges of the Fee Collection and the Expenses boxes
+const RANGES = [
+  { v: "day", t: "Today" },
+  { v: "week", t: "Last 7 Days" },
+  { v: "month", t: "This Month" },
+  { v: "lastmonth", t: "Last Month" },
   { v: "all", t: "All Time" },
 ];
 
@@ -39,22 +47,44 @@ const money = (n: number) => "Rs. " + Math.round(n).toLocaleString("en-US");
 const pctOf = (n: number, t: number) => (t ? (n / t) * 100 : 0);
 const toISO = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 const gradeKey = (g: unknown) => (/^\d+$/.test(String(g ?? "").trim()) ? "Grade " + String(g).trim() : String(g ?? "").trim());
-// the campus name as it is shown in the activity list: "Badar Colony", "Abbas Park", "Mega Road"
-const campusShort = (c: unknown) => String(c ?? "").replace(/bader/gi, "Badar").replace(/\s*campus\s*$/i, "").trim();
-// each campus has the same color as in the Fee Collection Overview chart
-const campusColor = (c: unknown) => {
-  const i = campusList.findIndex((x) => norm(campusShort(x.name)) === norm(campusShort(c)));
-  return FEE_COLORS[(i < 0 ? 0 : i) % FEE_COLORS.length];
-};
 const feeDate = (r: any) => String(r.due_date || r.created_at || "").slice(0, 10);
 const pendingOf = (r: any) =>
   norm(r.status) === "paid" || (num(r.amount) > 0 && num(r.paid_amount) >= num(r.amount)) ? 0 : Math.max(0, num(r.amount) - num(r.paid_amount));
 
-// every user receives the rows of ALL campuses (the dashboard is read only)
-async function fetchAll(table: string, cols: string): Promise<{ rows: any[]; error: string }> {
+// the campus name as it is shown: "Badar Colony", "Abbas Park", "Mega Road"
+const campusShort = (c: unknown) => String(c ?? "").replace(/bader/gi, "Badar").replace(/\s*campus\s*$/i, "").trim();
+// one key for a campus, whatever the spelling or the word "Campus" in the database
+const ck = (c: unknown) => norm(campusShort(c));
+// each campus has its own color, the same everywhere on the dashboard
+const campusColor = (c: unknown) => {
+  const i = campusList.findIndex((x) => ck(x.name) === ck(c));
+  return FEE_COLORS[(i < 0 ? 0 : i) % FEE_COLORS.length];
+};
+
+// students who passed out, left or are inactive are not counted
+const isActiveStudent = (s: any) => !["passed out", "inactive", "left"].includes(norm(s.status));
+const fatherOf = (s: any) => String(s?.father_name ?? s?.father ?? "");
+// the phone number of the parent: the students table may call the column differently
+const PHONE_NAMES = ["fatherphone", "contact", "contactno", "contactnumber", "phone", "phoneno", "mobile", "mobileno", "whatsapp", "guardianphone", "parentphone"];
+function phoneOf(s: any): string {
+  if (!s) return "";
+  const keys = Object.keys(s);
+  for (const name of PHONE_NAMES) {
+    const k = keys.find((x) => x.toLowerCase().replace(/[^a-z0-9]/g, "") === name);
+    if (k && String(s[k] ?? "").trim()) return String(s[k]).trim();
+  }
+  const loose = keys.find((x) => /phone|mobile|contact|whatsapp/i.test(x) && String(s[x] ?? "").trim());
+  return loose ? String(s[loose]).trim() : "";
+}
+
+// every user receives the rows of ALL campuses (the dashboard is read only).
+// The rows are read page by page (the database gives at most 1000 rows at a time); a sorted read keeps the pages from overlapping.
+async function fetchAll(table: string, cols: string, orderBy?: string): Promise<{ rows: any[]; error: string }> {
   const rows: any[] = [];
-  for (let p = 0; p < 40; p++) {
-    const { data, error } = await supabase.from(table).select(cols).range(p * 1000, p * 1000 + 999);
+  for (let p = 0; p < 60; p++) {
+    let req = supabase.from(table).select(cols);
+    if (orderBy) req = req.order(orderBy);
+    const { data, error } = await req.range(p * 1000, p * 1000 + 999);
     if (error) return { rows, error: table + ": " + error.message };
     rows.push(...(data || []));
     if (!data || data.length < 1000) break;
@@ -67,6 +97,13 @@ async function fetchClasses(): Promise<{ rows: any[]; error: string }> {
   const withCampus = await fetchAll("classes", "grade,section,campus,created_at");
   if (!withCampus.error) return withCampus;
   return fetchAll("classes", "grade,section,created_at");
+}
+
+// the expenses: with the category and the description if the ledger has them
+async function fetchLedger(): Promise<{ rows: any[]; error: string }> {
+  const full = await fetchAll("ledger_entries", "id,entry_date,campus,type,amount,category,description", "id");
+  if (!full.error) return full;
+  return fetchAll("ledger_entries", "entry_date,campus,type,amount");
 }
 
 async function fetchAttendance(fromIso: string): Promise<{ rows: any[]; error: string }> {
@@ -155,7 +192,7 @@ function AttendanceCard({ title, icon, rows, loading, href, today, day }: { titl
   );
 }
 
-// ---------- Fee Collection Overview: a bar chart, month by month, one bar for each campus ----------
+// ---------- A bar chart: day by day, one bar for each campus ----------
 // a rounded step for the side scale (so the scale reads like 60K, 120K, 180K, 240K)
 function niceStep(max: number) {
   if (max <= 0) return 15000;
@@ -166,7 +203,19 @@ function niceStep(max: number) {
 }
 const axisText = (n: number) => (n >= 1000000 ? +(n / 1000000).toFixed(1) + "M" : n >= 1000 ? +(n / 1000).toFixed(1) + "K" : String(n));
 
-function OverviewChart({ data, names, loading }: { data: { key: string; label: string; values: number[] }[]; names: string[]; loading: boolean }) {
+function BarChart({
+  data,
+  names,
+  loading,
+  selected,
+  onBarClick,
+}: {
+  data: { key: string; label: string; values: number[] }[];
+  names: string[];
+  loading: boolean;
+  selected?: { key: string; idx: number } | null;
+  onBarClick?: (key: string, idx: number) => void;
+}) {
   const max = Math.max(0, ...data.flatMap((m) => m.values));
   const step = niceStep(max);
   const axisMax = step * 4;
@@ -189,30 +238,34 @@ function OverviewChart({ data, names, loading }: { data: { key: string; label: s
             ))}
             <div className="absolute inset-0 flex">
               {data.map((m) => (
-                <div key={m.key} className="flex h-full min-w-0 flex-1 items-end justify-center gap-0.5 px-1">
-                  {m.values.map((v, i) => (
-                    <div
-                      key={i}
-                      title={`${names[i]} - ${m.label}: ${money(v)}`}
-                      className="w-3 max-w-[30%] rounded-t"
-                      style={{ height: loading ? 0 : (v / axisMax) * 100 + "%", minHeight: v > 0 ? 2 : 0, background: FEE_COLORS[i % FEE_COLORS.length] }}
-                    />
-                  ))}
+                <div key={m.key} className="flex h-full min-w-0 flex-1 items-end justify-center gap-0.5 px-0.5">
+                  {m.values.map((v, i) => {
+                    const isSel = !!selected && selected.key === m.key && selected.idx === i;
+                    return (
+                      <div
+                        key={i}
+                        title={`${names[i]} - ${m.label}: ${money(v)}`}
+                        onClick={onBarClick ? () => onBarClick(m.key, i) : undefined}
+                        className={"w-2.5 max-w-[30%] rounded-t " + (onBarClick ? "cursor-pointer hover:opacity-80 " : "") + (isSel ? "outline outline-2 outline-offset-1 outline-slate-700" : "")}
+                        style={{ height: loading ? 0 : (v / axisMax) * 100 + "%", minHeight: v > 0 ? 2 : 0, background: campusColor(names[i]) }}
+                      />
+                    );
+                  })}
                 </div>
               ))}
             </div>
           </div>
           <div className="flex">
             {data.map((m) => (
-              <div key={m.key} className="min-w-0 flex-1 pt-1 text-center text-[0.65rem] text-slate-700">{m.label}</div>
+              <div key={m.key} className="min-w-0 flex-1 whitespace-nowrap pt-1 text-center text-[0.58rem] text-slate-700">{m.label}</div>
             ))}
           </div>
         </div>
       </div>
       <div className="mt-2 flex flex-wrap justify-center gap-x-4 gap-y-1 text-xs text-navy">
-        {names.map((n, i) => (
+        {names.map((n) => (
           <span key={n} className="flex items-center gap-1.5">
-            <i className="inline-block size-2.5 rounded-full" style={{ background: FEE_COLORS[i % FEE_COLORS.length] }} />
+            <i className="inline-block size-2.5 rounded-full" style={{ background: campusColor(n) }} />
             {n}
           </span>
         ))}
@@ -235,6 +288,8 @@ export default function Dashboard() {
   const [attendance, setAttendance] = useState<any[]>([]);
   const [apps, setApps] = useState<any[]>([]);
   const [ledger, setLedger] = useState<any[]>([]);
+  // the monthly fee of every class (from the Fee Structure)
+  const [structure, setStructure] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(true);
   const [errors, setErrors] = useState<string[]>([]);
   const [now, setNow] = useState<Date | null>(null);
@@ -243,14 +298,21 @@ export default function Dashboard() {
   const campus = campusSel ?? (isAdmin ? "" : myCampus);
   // true while a campus user is looking at any campus other than their own (or at All Campuses)
   const viewingOthers = !isAdmin && norm(campus) !== norm(myCampus);
-  // "day" = the date chosen at the top: the class-wise table and the fee type chart show that date
+  // the Class-wise Fee Collection table at the bottom
   const [period, setPeriod] = useState("day");
   // the date chosen at the top of the dashboard ("" = today)
   const [dateSel, setDateSel] = useState("");
-  // how many months the Fee Collection Overview chart shows
-  const [ovPeriod, setOvPeriod] = useState("6");
-  // the range of the Total Fee Collection box: the chosen date, the last 7 days, this month, last month or all time
+  // the range of the Fee Collection box and of the Expenses box
   const [colRange, setColRange] = useState("day");
+  const [expRange, setExpRange] = useState("day");
+  // how many days the two charts show (the days end at the chosen date)
+  const [chartDays, setChartDays] = useState("10");
+  // the bar of the expenses chart that was clicked (to see which expenses it is made of)
+  const [expSel, setExpSel] = useState<{ key: string; idx: number } | null>(null);
+  // the list of students that is open on the screen: all students, or the students of one campus
+  const [studentList, setStudentList] = useState<{ title: string; campusKey: string } | null>(null);
+  const [listSearch, setListSearch] = useState("");
+  const [listLimit, setListLimit] = useState(100);
 
   useEffect(() => {
     setNow(new Date());
@@ -269,14 +331,15 @@ export default function Dashboard() {
       setLoading(true);
       const from = new Date();
       from.setDate(from.getDate() - 365);
-      const [t, c, f, a, ap, le, st] = await Promise.all([
+      const [t, c, f, a, ap, le, st, fs] = await Promise.all([
         fetchAll("teachers", "*"),
         fetchClasses(),
-        fetchAll("student_fees", "id,student_name,grade,campus,fee_type,amount,paid_amount,status,due_date,paid_date,receipt_no,created_at"),
+        fetchAll("student_fees", "id,student_name,grade,campus,fee_type,amount,paid_amount,status,due_date,paid_date,receipt_no,created_at", "id"),
         fetchAttendance(toISO(from)),
         fetchAll("applications", "name,grade,status,campus,created_at"),
-        fetchAll("ledger_entries", "entry_date,campus,type,amount"),
-        fetchAll("students", "id,campus,status"),
+        fetchLedger(),
+        fetchAll("students", "*", "id"),
+        fetchAll("fee_structure", "grade,monthly_fee"),
       ]);
       setTeachers(t.rows);
       setClasses(c.rows);
@@ -285,17 +348,23 @@ export default function Dashboard() {
       setLedger(le.rows);
       setStudents(st.rows);
       setAttendance(a.rows);
-      setErrors([t.error, c.error, f.error, a.error, ap.error, le.error, st.error].filter(Boolean));
+      const s: Record<string, number> = {};
+      fs.rows.forEach((r) => {
+        s[normGrade(r.grade)] = num(r.monthly_fee);
+      });
+      setStructure(s);
+      setErrors([t.error, c.error, f.error, a.error, ap.error, le.error, st.error, fs.error].filter(Boolean));
       setLoading(false);
     }
     load();
   }, [isAdmin, myCampus]);
 
-  const inCampus = (r: any) => !campus || norm(r.campus) === norm(campus);
+  const inCampus = (r: any) => !campus || ck(r.campus) === ck(campus);
   const show = (n: number) => (loading ? "-" : n.toLocaleString());
   // true if a fee record was paid on the chosen date
   const paidOnDay = (r: any) => String(r.paid_date || "").slice(0, 10) === day;
-  // ---- Total Fee Collection range (everything is counted by the date the fee was paid) ----
+
+  // ---- date ranges (everything is counted by the date the fee was paid, or the date of the expense) ----
   const monthKeyOf = (y: number, m: number) => new Date(y, m, 1).getFullYear() + "-" + String(new Date(y, m, 1).getMonth() + 1).padStart(2, "0");
   const dayY = day ? Number(day.slice(0, 4)) : new Date().getFullYear();
   const dayM = day ? Number(day.slice(5, 7)) - 1 : new Date().getMonth();
@@ -303,86 +372,119 @@ export default function Dashboard() {
   const weekStart = toISO(new Date(dayY, dayM, dayD - 6));
   const thisMonthKey = monthKeyOf(dayY, dayM);
   const lastMonthKey = monthKeyOf(dayY, dayM - 1);
-  const inColRange = (r: any) => {
-    const d = String(r.paid_date || "").slice(0, 10);
+  const makeRange = (range: string) => (dateStr: string) => {
+    const d = String(dateStr || "").slice(0, 10);
     if (!d) return false;
-    if (colRange === "week") return d >= weekStart && d <= day;
-    if (colRange === "month") return d.slice(0, 7) === thisMonthKey && d <= day;
-    if (colRange === "lastmonth") return d.slice(0, 7) === lastMonthKey;
-    if (colRange === "all") return d <= day;
+    if (range === "week") return d >= weekStart && d <= day;
+    if (range === "month") return d.slice(0, 7) === thisMonthKey && d <= day;
+    if (range === "lastmonth") return d.slice(0, 7) === lastMonthKey;
+    if (range === "all") return d <= day;
     return d === day;
   };
   const monthName = (key: string) => new Date(key + "-01T12:00:00").toLocaleDateString("en-GB", { month: "long", year: "numeric" });
-  const colText =
-    colRange === "week" ? "in the last 7 days"
-    : colRange === "month" ? "in " + monthName(thisMonthKey)
-    : colRange === "lastmonth" ? "in " + monthName(lastMonthKey)
-    : colRange === "all" ? "so far"
+  const rangeText = (range: string) =>
+    range === "week" ? "in the last 7 days"
+    : range === "month" ? "in " + monthName(thisMonthKey)
+    : range === "lastmonth" ? "in " + monthName(lastMonthKey)
+    : range === "all" ? "so far"
     : isToday ? "today" : "on " + dayShort;
-
-  // ---------- Classes, Sections and Students ----------
-  // if the classes table has no campus column, every class is counted
-  const classesHaveCampus = classes.some((c) => "campus" in c);
-  const scopedClasses = classesHaveCampus ? classes.filter(inCampus) : classes;
-  const totalClasses = new Set(scopedClasses.map((c) => gradeKey(c.grade)).filter(Boolean)).size;
-  const totalSections = new Set(
-    scopedClasses.map((c) => gradeKey(c.grade) + "|" + norm(c.section)).filter((k) => !k.startsWith("|"))
-  ).size;
-  // students who passed out or are inactive are not counted
-  const totalStudents = students.filter((s) => inCampus(s) && !["passed out", "inactive"].includes(norm(s.status))).length;
-
-  // ---------- Total expenses of the chosen date (from the Ledger) ----------
-  const totalExpenses = ledger
-    .filter((e) => norm(e.type) === "expense" && inCampus(e) && String(e.entry_date || "").slice(0, 10) === day)
-    .reduce((s, e) => s + num(e.amount), 0);
-
-  // ---------- Attendance (the chosen date, or a month chosen inside the card) ----------
-  const attOf = (type: string) =>
-    attendance.filter((r) => inCampus(r) && (r.person_type || "student") === type && String(r.date) <= todayIso);
-  const studentAtt = attOf("student");
-  const teacherAtt = attOf("teacher");
-
-  // ---------- Total fee collection of the chosen date (campus-wise) ----------
-  const totalCollected = fees.filter((r) => inCampus(r) && inColRange(r)).reduce((s, r) => s + num(r.paid_amount), 0);
-  const campusCollection = campusList
-    .filter((c) => !campus || norm(c.name) === norm(campus))
-    .map((c) => ({
-      name: c.name,
-      amount: fees.filter((r) => norm(r.campus) === norm(c.name) && inColRange(r)).reduce((s, r) => s + num(r.paid_amount), 0),
-    }));
-  const maxCampus = Math.max(1, ...campusCollection.map((c) => c.amount));
-
-  // ---------- Fees ----------
+  const inColRange = makeRange(colRange);
+  const inExpRange = makeRange(expRange);
   const cutoff = (() => {
     if (period === "all" || period === "day" || !now) return "";
     const d = new Date(now);
     d.setMonth(d.getMonth() - Number(period));
     return toISO(d);
   })();
+
+  // the campuses that are shown (all of them, or the one chosen at the top)
+  const shownCampuses = campusList.filter((c) => !campus || ck(c.name) === ck(campus));
+  const campusNames = shownCampuses.map((c) => campusShort(c.name));
+
+  // ---------- Students ----------
+  const activeStudents = students.filter(isActiveStudent);
+  const totalActive = activeStudents.filter(inCampus).length;
+  const activeOf = (c: unknown) => activeStudents.filter((s) => ck(s.campus) === ck(c));
+  // classes and sections (from the classes table; if it has no campus column, every class is counted)
+  const classesHaveCampus = classes.some((c) => "campus" in c);
+  const scopedClasses = classesHaveCampus ? classes.filter(inCampus) : classes;
+  const totalClasses = new Set(scopedClasses.map((c) => gradeKey(c.grade)).filter(Boolean)).size;
+  const totalSections = new Set(scopedClasses.map((c) => gradeKey(c.grade) + "|" + norm(c.section)).filter((k) => !k.startsWith("|"))).size;
+
+  // ---------- Fee Collection of the three campuses, with the percentage ----------
+  // percentage = the fees collected in this month / the monthly fee of the active students of the campus (Free students pay nothing)
+  const campusStats = shownCampuses.map((c) => {
+    const mine = activeOf(c.name);
+    const expected = mine.filter((s) => !s.is_free).reduce((t, s) => t + num(s.monthly_fee), 0);
+    const ofCampus = fees.filter((r) => ck(r.campus) === ck(c.name));
+    const collected = ofCampus.filter((r) => inColRange(r.paid_date)).reduce((t, r) => t + num(r.paid_amount), 0);
+    const monthCollected = ofCampus
+      .filter((r) => String(r.paid_date || "").slice(0, 7) === thisMonthKey && String(r.paid_date || "").slice(0, 10) <= day)
+      .reduce((t, r) => t + num(r.paid_amount), 0);
+    return { name: campusShort(c.name), students: mine.length, expected, collected, monthCollected, pct: pctOf(monthCollected, expected) };
+  });
+  const totalCollected = campusStats.reduce((t, c) => t + c.collected, 0);
+  const maxCollected = Math.max(1, ...campusStats.map((c) => c.collected));
+
+  // ---------- Expenses of the three campuses ----------
+  const isExpense = (e: any) => norm(e.type) === "expense";
+  const expenseStats = shownCampuses.map((c) => ({
+    name: campusShort(c.name),
+    amount: ledger.filter((e) => isExpense(e) && ck(e.campus) === ck(c.name) && inExpRange(e.entry_date)).reduce((t, e) => t + num(e.amount), 0),
+  }));
+  const totalExpenses = expenseStats.reduce((t, c) => t + c.amount, 0);
+  const maxExpense = Math.max(1, ...expenseStats.map((c) => c.amount));
+
+  // ---------- The two charts: the last days up to the chosen date, one bar for each campus ----------
+  const nDays = Number(chartDays) || 10;
+  const dayList = Array.from({ length: nDays }, (_, i) => {
+    const d = new Date(dayY, dayM, dayD - (nDays - 1 - i));
+    return { key: toISO(d), label: d.toLocaleDateString("en-GB", { day: "numeric", month: "short" }) };
+  });
+  const feeByDay = new Map<string, number>();
+  fees.forEach((r) => {
+    const d = String(r.paid_date || "").slice(0, 10);
+    if (!d || num(r.paid_amount) <= 0) return;
+    const k = ck(r.campus) + "|" + d;
+    feeByDay.set(k, (feeByDay.get(k) || 0) + num(r.paid_amount));
+  });
+  const expByDay = new Map<string, number>();
+  ledger.forEach((e) => {
+    if (!isExpense(e)) return;
+    const d = String(e.entry_date || "").slice(0, 10);
+    if (!d) return;
+    const k = ck(e.campus) + "|" + d;
+    expByDay.set(k, (expByDay.get(k) || 0) + num(e.amount));
+  });
+  const feeChart = dayList.map((d) => ({ ...d, values: shownCampuses.map((c) => feeByDay.get(ck(c.name) + "|" + d.key) || 0) }));
+  const expChart = dayList.map((d) => ({ ...d, values: shownCampuses.map((c) => expByDay.get(ck(c.name) + "|" + d.key) || 0) }));
+  // the expenses that make the bar that was clicked
+  const expDetail = (() => {
+    if (!expSel) return null;
+    const c = shownCampuses[expSel.idx];
+    if (!c) return null;
+    const rows = ledger
+      .filter((e) => isExpense(e) && ck(e.campus) === ck(c.name) && String(e.entry_date || "").slice(0, 10) === expSel.key)
+      .sort((a, b) => num(b.amount) - num(a.amount));
+    return { campus: campusShort(c.name), key: expSel.key, rows, total: rows.reduce((t, e) => t + num(e.amount), 0) };
+  })();
+
+  // ---------- Teachers ----------
+  const activeTeachers = teachers.filter((t) => !["left", "inactive", "resigned", "terminated"].includes(norm(t.status)));
+  const teachersOf = (c: unknown) => activeTeachers.filter((t) => ck(t.campus) === ck(c));
+
+  // ---------- Attendance (the chosen date, or a month chosen inside the card) ----------
+  const attOf = (type: string) =>
+    attendance.filter((r) => inCampus(r) && (r.person_type || "student") === type && String(r.date) <= todayIso);
+  const studentAtt = attOf("student");
+  const teacherAtt = attOf("teacher");
+  const teachersPresent = teacherAtt.filter((r) => String(r.date) === day && norm(r.status) === "present").length;
+
+  // ---------- Class-wise fee collection ----------
   const periodFees =
     period === "day"
       ? fees.filter((r) => inCampus(r) && paidOnDay(r) && num(r.paid_amount) > 0)
       : fees.filter((r) => inCampus(r) && (!cutoff || feeDate(r) >= cutoff));
-
-  // ---------- Fee Collection Overview: the months end at the month of the chosen date ----------
-  const ovCount = Number(ovPeriod) || 6;
-  const endY = day ? Number(day.slice(0, 4)) : new Date().getFullYear();
-  const endM = day ? Number(day.slice(5, 7)) : new Date().getMonth() + 1;
-  const ovCampuses = campusList.filter((c) => !campus || norm(c.name) === norm(campus));
-  const ovData = Array.from({ length: ovCount }, (_, i) => {
-    const d = new Date(endY, endM - 1 - (ovCount - 1 - i), 1);
-    const key = d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0");
-    return {
-      key,
-      label: d.toLocaleDateString("en-GB", { month: "short" }),
-      values: ovCampuses.map((c) =>
-        fees
-          .filter((r) => norm(r.campus) === norm(c.name) && String(r.paid_date || "").slice(0, 7) === key)
-          .reduce((t, r) => t + num(r.paid_amount), 0)
-      ),
-    };
-  });
-
   const byClass = new Map<string, { total: number; paid: number; pending: number }>();
   periodFees.forEach((r) => {
     const k = gradeKey(r.grade) || "No Class";
@@ -396,6 +498,29 @@ export default function Dashboard() {
     const ia = GRADES.indexOf(a[0]), ib = GRADES.indexOf(b[0]);
     return (ia < 0 ? 999 : ia) - (ib < 0 ? 999 : ib);
   });
+
+  // ---------- The list of students that is open on the screen ----------
+  const listRows = (() => {
+    if (!studentList) return [];
+    const q = listSearch.trim().toLowerCase();
+    return activeStudents
+      .filter((s) => !studentList.campusKey || ck(s.campus) === studentList.campusKey)
+      .filter((s) => !q || [String(s.name ?? ""), fatherOf(s), String(s.registration_number ?? "")].some((v) => v.toLowerCase().includes(q)))
+      .sort((a, b) => String(a.name ?? "").localeCompare(String(b.name ?? "")));
+  })();
+  // the actual fee of a student and the discount (the Fee Structure fee minus the fee of the student)
+  const feeInfo = (s: any) => {
+    if (s.is_free) return { fee: "Free", discount: "-" };
+    const own = num(s.monthly_fee);
+    const full = structure[normGrade(s.grade)];
+    const discount = full != null && own < full ? money(full - own) : "-";
+    return { fee: own > 0 ? money(own) : "-", discount };
+  };
+  function openList(title: string, campusKey: string) {
+    setStudentList({ title, campusKey });
+    setListSearch("");
+    setListLimit(100);
+  }
 
   // ---------- Recent activity of the chosen date (real records) ----------
   const activity: Activity[] = [];
@@ -437,6 +562,14 @@ export default function Dashboard() {
     return a.hasTime ? d.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" }) + "\n" + date : date;
   };
 
+  const rangeSelect = (value: string, onChange: (v: string) => void) => (
+    <select className={field} value={value} onChange={(e) => onChange(e.target.value)} aria-label="Select range">
+      {RANGES.map((r) => (
+        <option key={r.v} value={r.v}>{r.v === "day" && !isToday ? "Selected Date" : r.t}</option>
+      ))}
+    </select>
+  );
+
   return (
     <main className="flex flex-col gap-3 px-4 pb-4 pt-2">
       {/* One row: welcome on the left, date + campus + bell + profile on the right */}
@@ -475,7 +608,7 @@ export default function Dashboard() {
           {/* every user gets the dropdown; a campus user starts on their own campus */}
           <label className="flex items-center gap-1 rounded-lg border border-violet-600 bg-violet-600 px-2 py-1.5 text-xs font-medium text-white">
             <Building2 className="size-3.5 text-white" />
-            <select className="bg-transparent text-white outline-none" value={campus} onChange={(e) => setCampusSel(e.target.value)}>
+            <select className="bg-transparent text-white outline-none" value={campus} onChange={(e) => { setCampusSel(e.target.value); setExpSel(null); }}>
               <option value="" className="text-black">All Campuses</option>
               {campusList.map((c) => <option key={c.name} value={c.name} className="text-black">{c.name}</option>)}
             </select>
@@ -507,73 +640,77 @@ export default function Dashboard() {
         </div>
       )}
 
-      {/* One grid, so the cards of each row always have the same height */}
+      {/* The six main boxes (3 rows x 2) on the left, Quick Actions and Recent Activity on the right */}
       <section className="grid grid-cols-[1fr_1fr_0.75fr] gap-3">
-        {/* Row 1, left: Total Fee Collection (with its own range dropdown) */}
+        {/* Row 1, left: Fee Collection of the three campuses */}
         <div className={clickCard + " col-start-1 row-start-1 flex h-full flex-col"}>
           <div className="mb-2 flex items-center justify-between gap-2">
-            <h3 className="text-base font-semibold text-navy">Total Fee Collection</h3>
-            <select className={field} value={colRange} onChange={(e) => setColRange(e.target.value)} aria-label="Select range">
-              <option value="day">{isToday ? "Today" : "Selected Date"}</option>
-              <option value="week">Last 7 Days</option>
-              <option value="month">This Month</option>
-              <option value="lastmonth">Last Month</option>
-              <option value="all">All Time</option>
-            </select>
+            <h3 className="flex items-center gap-2 text-base font-semibold text-navy"><Wallet className="size-4 text-brand" /> Fee Collection</h3>
+            {rangeSelect(colRange, setColRange)}
           </div>
           <Link href={ROUTES.fees} className="flex flex-1 flex-col justify-center">
-            <div className="flex items-center gap-3">
-              <div className="grid size-14 shrink-0 place-items-center rounded-full bg-pink-100"><Wallet className="size-6 text-red-500" /></div>
-              <div className="min-w-0">
-                <div className="text-3xl font-bold text-navy">{loading ? "-" : money(totalCollected)}</div>
-                <p className="text-[0.65rem] text-slate-700">Fees collected {colText} - {campus || "All campuses"}</p>
-              </div>
-            </div>
-            {/* the campus-wise bars are only useful when more than one campus is shown */}
-            {campusCollection.length > 1 && (
-              <div className="mt-3 flex flex-col gap-2">
-                {campusCollection.map((c, i) => (
-                  <div key={c.name} className="text-xs">
-                    <div className="mb-0.5 flex justify-between text-navy">
-                      <span>{c.name}</span>
-                      <b>{money(c.amount)}</b>
-                    </div>
-                    <div className="h-1.5 overflow-hidden rounded-full bg-slate-100">
-                      <div className="h-full rounded-full" style={{ width: (c.amount / maxCampus) * 100 + "%", background: FEE_COLORS[i % FEE_COLORS.length] }} />
-                    </div>
+            <div className="text-3xl font-bold text-navy">{loading ? "-" : money(totalCollected)}</div>
+            <p className="mb-3 text-[0.65rem] text-slate-700">Fees collected {rangeText(colRange)} - {campus ? campusShort(campus) : "all campuses"}</p>
+            <div className="flex flex-col gap-2.5">
+              {campusStats.map((c) => (
+                <div key={c.name} className="text-xs">
+                  <div className="mb-0.5 flex items-center justify-between gap-2 text-navy">
+                    <span className="flex items-center gap-1.5 font-medium">
+                      <i className="inline-block size-2.5 rounded-full" style={{ background: campusColor(c.name) }} />
+                      {c.name}
+                    </span>
+                    <span className="flex items-center gap-2">
+                      <b>{loading ? "-" : money(c.collected)}</b>
+                      <span
+                        className="rounded-full px-1.5 py-0.5 text-[0.62rem] font-medium"
+                        style={{ background: campusColor(c.name) + "22", color: campusColor(c.name) }}
+                        title="Fees collected this month / monthly fee of the active students of the campus"
+                      >
+                        {loading ? "-" : c.pct.toFixed(0) + "%"}
+                      </span>
+                    </span>
                   </div>
-                ))}
-              </div>
-            )}
+                  <div className="h-1.5 overflow-hidden rounded-full bg-slate-100">
+                    <div className="h-full rounded-full" style={{ width: (c.collected / maxCollected) * 100 + "%", background: campusColor(c.name) }} />
+                  </div>
+                  <div className="mt-0.5 text-[0.6rem] text-slate-600">{c.students.toLocaleString()} active students</div>
+                </div>
+              ))}
+            </div>
+            <p className="mt-2 text-[0.6rem] text-slate-600">% = fees collected in {monthName(thisMonthKey)} / monthly fee of the active students of the campus.</p>
           </Link>
         </div>
 
-        {/* Row 1, middle: Total Classes, Sections & Students */}
-        <Link href={ROUTES.classes} className={clickCard + " col-start-2 row-start-1 flex h-full flex-col justify-center"}>
-          <div className="mb-3 flex items-center gap-3">
-            <div className="grid size-12 shrink-0 place-items-center rounded-full bg-violet-100"><User className="size-5 text-violet-600" /></div>
-            <h3 className="text-base font-semibold text-navy">Classes, Sections &amp; Students</h3>
+        {/* Row 1, middle: Expenses of the three campuses */}
+        <div className={clickCard + " col-start-2 row-start-1 flex h-full flex-col"}>
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <h3 className="flex items-center gap-2 text-base font-semibold text-navy"><Receipt className="size-4 text-brand" /> Expenses</h3>
+            {rangeSelect(expRange, setExpRange)}
           </div>
-          <div className="grid grid-cols-[1fr_auto_1fr_auto_1fr] items-center gap-2 rounded-xl bg-blue-50 p-3 text-center">
-            <div>
-              <h4 className="text-xs font-semibold text-navy">Total Classes</h4>
-              <div className="text-2xl font-bold text-navy">{show(totalClasses)}</div>
+          <Link href={ROUTES.expenses} className="flex flex-1 flex-col justify-center">
+            <div className="text-3xl font-bold text-navy">{loading ? "-" : money(totalExpenses)}</div>
+            <p className="mb-3 text-[0.65rem] text-slate-700">Expenses {rangeText(expRange)} - {campus ? campusShort(campus) : "all campuses"} (from the Ledger)</p>
+            <div className="flex flex-col gap-2.5">
+              {expenseStats.map((c) => (
+                <div key={c.name} className="text-xs">
+                  <div className="mb-0.5 flex items-center justify-between text-navy">
+                    <span className="flex items-center gap-1.5 font-medium">
+                      <i className="inline-block size-2.5 rounded-full" style={{ background: campusColor(c.name) }} />
+                      {c.name}
+                    </span>
+                    <b>{loading ? "-" : money(c.amount)}</b>
+                  </div>
+                  <div className="h-1.5 overflow-hidden rounded-full bg-slate-100">
+                    <div className="h-full rounded-full" style={{ width: (c.amount / maxExpense) * 100 + "%", background: campusColor(c.name) }} />
+                  </div>
+                </div>
+              ))}
             </div>
-            <div className="h-10 w-px bg-slate-300" />
-            <div>
-              <h4 className="text-xs font-semibold text-navy">Total Sections</h4>
-              <div className="text-2xl font-bold text-navy">{show(totalSections)}</div>
-            </div>
-            <div className="h-10 w-px bg-slate-300" />
-            <div>
-              <h4 className="text-xs font-semibold text-navy">Total Students</h4>
-              <div className="text-2xl font-bold text-navy">{show(totalStudents)}</div>
-            </div>
-          </div>
-        </Link>
+          </Link>
+        </div>
 
-        {/* Right column (4 rows tall): Quick Actions + Recent Activity. Recent Activity scrolls inside its own box. */}
-        <div className="relative col-start-3 row-span-4 row-start-1">
+        {/* Right column (3 rows tall): Quick Actions + Recent Activity. Recent Activity scrolls inside its own box. */}
+        <div className="relative col-start-3 row-span-3 row-start-1">
           <div className="absolute inset-0 flex flex-col gap-3">
             <div className={card + " shrink-0"}>
               <h3 className="mb-2 flex items-center gap-2 text-base font-semibold text-navy"><Zap className="size-4" /> Quick Actions</h3>
@@ -636,41 +773,131 @@ export default function Dashboard() {
           </div>
         </div>
 
-        {/* Row 2: Fee Collection Overview | Student Attendance */}
+        {/* Row 2, left: Fee chart, day by day, one bar for each campus */}
         <div className={clickCard + " col-start-1 row-start-2 flex h-full flex-col"}>
           <div className="mb-2 flex items-center justify-between gap-2">
-            <h3 className="flex items-center gap-2 text-base font-semibold text-navy"><Zap className="size-4 text-brand" /> Fee Collection Overview</h3>
-            <select className={field} value={ovPeriod} onChange={(e) => setOvPeriod(e.target.value)} aria-label="Select months">
-              <option value="3">Last 3 Months</option>
-              <option value="6">Last 6 Months</option>
-              <option value="12">Last 12 Months</option>
+            <h3 className="flex items-center gap-2 text-base font-semibold text-navy"><Zap className="size-4 text-brand" /> Fee Collection - Day by Day</h3>
+            <select className={field} value={chartDays} onChange={(e) => { setChartDays(e.target.value); setExpSel(null); }} aria-label="Select days">
+              <option value="10">Last 10 Days</option>
+              <option value="15">Last 15 Days</option>
+              <option value="30">Last 30 Days</option>
             </select>
           </div>
           <Link href={ROUTES.fees} className="block flex-1">
-            <OverviewChart data={ovData} names={ovCampuses.map((c) => c.name)} loading={loading} />
+            <BarChart data={feeChart} names={campusNames} loading={loading} />
           </Link>
         </div>
-        <div className="col-start-2 row-start-2">
-          <AttendanceCard title="Student Attendance" icon={<Calendar className="size-4 text-brand" />} rows={studentAtt} today={todayIso} day={day} loading={loading} href={ROUTES.studentAttendance} />
+
+        {/* Row 2, middle: Expenses chart. Click a bar to see which expenses it is made of. */}
+        <div className={card + " col-start-2 row-start-2 flex h-full flex-col"}>
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <h3 className="flex items-center gap-2 text-base font-semibold text-navy"><Receipt className="size-4 text-brand" /> Expenses - Day by Day</h3>
+            <span className="text-[0.65rem] text-slate-700">Click a bar to see the expenses</span>
+          </div>
+          <BarChart
+            data={expChart}
+            names={campusNames}
+            loading={loading}
+            selected={expSel}
+            onBarClick={(key, idx) => setExpSel(expSel && expSel.key === key && expSel.idx === idx ? null : { key, idx })}
+          />
+          {expDetail && (
+            <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+              <div className="mb-1.5 flex items-center justify-between text-xs">
+                <b className="text-navy">
+                  {expDetail.campus} - {new Date(expDetail.key + "T12:00:00").toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })}
+                </b>
+                <span className="flex items-center gap-2">
+                  <b className="text-navy">{money(expDetail.total)}</b>
+                  <button type="button" onClick={() => setExpSel(null)} className="text-slate-600 hover:text-red-500" aria-label="Close"><X className="size-3.5" /></button>
+                </span>
+              </div>
+              {expDetail.rows.length === 0 ? (
+                <p className="py-1 text-xs text-slate-700">No expense on this day.</p>
+              ) : (
+                <div className="max-h-40 overflow-y-auto">
+                  {expDetail.rows.map((e, i) => (
+                    <div key={e.id ?? i} className="flex items-start justify-between gap-3 border-b border-slate-200 py-1.5 text-xs last:border-0">
+                      <span className="min-w-0 text-slate-800">
+                        <b className="text-navy">{String(e.category ?? "").trim() || "Expense"}</b>
+                        {String(e.description ?? "").trim() && <span className="block text-[0.68rem] text-slate-700">{String(e.description)}</span>}
+                      </span>
+                      <b className="shrink-0 text-navy">{money(num(e.amount))}</b>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
-        {/* Row 3: Total Expenses of the chosen date | Teacher Attendance */}
-        <Link href={ROUTES.expenses} className={clickCard + " col-start-1 row-start-3 flex h-full flex-col justify-center"}>
-          <h3 className="mb-3 flex items-center gap-2 text-base font-semibold text-navy"><Receipt className="size-4 text-brand" /> Total Expenses</h3>
-          <div className="flex items-center gap-4">
-            <div className="grid size-16 shrink-0 place-items-center rounded-full bg-red-100"><Receipt className="size-7 text-red-500" /></div>
-            <div>
-              <div className="text-3xl font-bold text-navy">{loading ? "-" : money(totalExpenses)}</div>
-              <span className="text-xs text-slate-700">From the Ledger - {isToday ? "today" : dayShort}</span>
-            </div>
+        {/* Row 3, left: Classes - the active students of the school and of every campus */}
+        <div className={card + " col-start-1 row-start-3 flex h-full flex-col"}>
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <h3 className="flex items-center gap-2 text-base font-semibold text-navy"><Users className="size-4 text-brand" /> Classes &amp; Students</h3>
+            <Link href={ROUTES.classes} className="text-[0.7rem] font-medium text-brand hover:underline">Open Classes</Link>
           </div>
-        </Link>
-        <div className="col-start-2 row-start-3">
+          {/* click: all the active students (of the campus chosen at the top) */}
+          <button
+            type="button"
+            onClick={() => openList(campus ? campusShort(campus) : "All Campuses", campus ? ck(campus) : "")}
+            className="w-full rounded-xl bg-blue-50 p-3 text-center transition hover:bg-blue-100"
+          >
+            <span className="block text-xs font-semibold text-navy">Active Students {campus ? "- " + campusShort(campus) : "(whole school)"}</span>
+            <span className="block text-3xl font-bold text-navy">{show(totalActive)}</span>
+            <span className="block text-[0.65rem] text-slate-700">
+              {show(totalClasses)} classes | {show(totalSections)} sections | click to see the list
+            </span>
+          </button>
+          <div className="mt-2 grid grid-cols-3 gap-2">
+            {shownCampuses.map((c) => (
+              <button
+                key={c.name}
+                type="button"
+                onClick={() => openList(campusShort(c.name), ck(c.name))}
+                className="rounded-lg border p-2 text-center transition hover:shadow-md"
+                style={{ borderColor: campusColor(c.name) + "66", background: campusColor(c.name) + "12" }}
+              >
+                <span className="block text-[0.68rem] font-medium text-navy">{campusShort(c.name)}</span>
+                <span className="block text-xl font-bold" style={{ color: campusColor(c.name) }}>{show(activeOf(c.name).length)}</span>
+                <span className="block text-[0.58rem] text-slate-600">students</span>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Row 3, middle: Teachers */}
+        <div className={card + " col-start-2 row-start-3 flex h-full flex-col"}>
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <h3 className="flex items-center gap-2 text-base font-semibold text-navy"><User className="size-4 text-brand" /> Teachers</h3>
+            <Link href={ROUTES.teacherAttendance} className="text-[0.7rem] font-medium text-brand hover:underline">Attendance</Link>
+          </div>
+          <div className="rounded-xl bg-violet-50 p-3 text-center">
+            <span className="block text-xs font-semibold text-navy">Total Teachers {campus ? "- " + campusShort(campus) : ""}</span>
+            <span className="block text-3xl font-bold text-navy">{show(activeTeachers.filter(inCampus).length)}</span>
+            <span className="block text-[0.65rem] text-slate-700">
+              {isToday ? "Present today" : "Present on " + dayShort}: <b>{show(teachersPresent)}</b>
+            </span>
+          </div>
+          <div className="mt-2 grid grid-cols-3 gap-2">
+            {shownCampuses.map((c) => (
+              <div key={c.name} className="rounded-lg border p-2 text-center" style={{ borderColor: campusColor(c.name) + "66", background: campusColor(c.name) + "12" }}>
+                <span className="block text-[0.68rem] font-medium text-navy">{campusShort(c.name)}</span>
+                <span className="block text-xl font-bold" style={{ color: campusColor(c.name) }}>{show(teachersOf(c.name).length)}</span>
+                <span className="block text-[0.58rem] text-slate-600">teachers</span>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* More details: the attendance of the students and the teachers */}
+        <div className="col-span-3 col-start-1 row-start-4 grid grid-cols-2 gap-3">
+          <AttendanceCard title="Student Attendance" icon={<Calendar className="size-4 text-brand" />} rows={studentAtt} today={todayIso} day={day} loading={loading} href={ROUTES.studentAttendance} />
           <AttendanceCard title="Teacher Attendance" icon={<User className="size-4 text-brand" />} rows={teacherAtt} today={todayIso} day={day} loading={loading} href={ROUTES.teacherAttendance} />
         </div>
 
-        {/* Row 4: Class-wise Fee Collection (under the first two columns) */}
-        <div className={card + " col-span-2 col-start-1 row-start-4"}>
+        {/* More details: Class-wise Fee Collection */}
+        <div className={card + " col-span-3 col-start-1 row-start-5"}>
           <div className="mb-2 flex items-center">
             <h3 className="mr-auto text-base font-semibold text-navy">Class-wise Fee Collection</h3>
             <select className={field} value={period} onChange={(e) => setPeriod(e.target.value)}>
@@ -702,6 +929,72 @@ export default function Dashboard() {
           </table>
         </div>
       </section>
+
+      {/* The list of students (on the screen only, nothing is printed) */}
+      {studentList && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => setStudentList(null)}>
+          <div className="flex max-h-[88vh] w-full max-w-5xl flex-col rounded-xl bg-white shadow-lg" onClick={(e) => e.stopPropagation()}>
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 p-4">
+              <div>
+                <h3 className="text-lg font-bold text-navy">Active Students - {studentList.title}</h3>
+                <p className="text-xs text-slate-700">{listRows.length.toLocaleString()} students</p>
+              </div>
+              <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 rounded-lg border border-slate-300 px-3 py-1.5 text-xs">
+                  <Search className="size-4 text-brand" />
+                  <input
+                    className="w-56 bg-transparent outline-none"
+                    placeholder="Search name, father or reg no..."
+                    value={listSearch}
+                    onChange={(e) => {
+                      setListSearch(e.target.value);
+                      setListLimit(100);
+                    }}
+                  />
+                </div>
+                <button type="button" onClick={() => setStudentList(null)} className="rounded-lg border border-slate-300 p-1.5 text-navy hover:bg-slate-50" aria-label="Close">
+                  <X className="size-4" />
+                </button>
+              </div>
+            </div>
+            <div className="overflow-auto p-4">
+              <table className="w-full text-left text-xs">
+                <thead className="sticky top-0 bg-blue-50">
+                  <tr>
+                    {["#", "Student", "Father Name", "Phone", "Class", "Fee", "Discount"].map((h) => (
+                      <th key={h} className="whitespace-nowrap px-2 py-2 font-semibold text-navy">{h}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {listRows.slice(0, listLimit).map((s, i) => {
+                    const fi = feeInfo(s);
+                    return (
+                      <tr key={String(s.id ?? i)} className="border-b border-slate-100">
+                        <td className="px-2 py-1.5 text-slate-600">{i + 1}</td>
+                        <td className="whitespace-nowrap px-2 py-1.5 font-medium text-navy">{String(s.name ?? "-")}</td>
+                        <td className="whitespace-nowrap px-2 py-1.5">{fatherOf(s) || "-"}</td>
+                        <td className="whitespace-nowrap px-2 py-1.5">{phoneOf(s) || "-"}</td>
+                        <td className="whitespace-nowrap px-2 py-1.5">{[normGrade(s.grade), s.section].filter(Boolean).join(" - ") || "-"}</td>
+                        <td className={"whitespace-nowrap px-2 py-1.5 " + (s.is_free ? "font-medium text-violet-700" : "")}>{fi.fee}</td>
+                        <td className="whitespace-nowrap px-2 py-1.5 text-amber-700">{fi.discount}</td>
+                      </tr>
+                    );
+                  })}
+                  {listRows.length === 0 && <tr><td colSpan={7} className="p-4 text-center text-slate-700">No students found.</td></tr>}
+                </tbody>
+              </table>
+              {listRows.length > listLimit && (
+                <div className="mt-3 text-center">
+                  <button type="button" onClick={() => setListLimit(listLimit + 200)} className="rounded-lg border border-brand px-4 py-1.5 text-xs font-medium text-brand hover:bg-blue-50">
+                    Show more ({(listRows.length - listLimit).toLocaleString()} left)
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </main>
   );
 }

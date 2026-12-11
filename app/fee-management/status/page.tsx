@@ -65,7 +65,8 @@ function fmtDate(s: string) {
 async function readAllRows(table: string, cols: string): Promise<any[]> {
   const out: any[] = [];
   for (let p = 0; p < 50; p++) {
-    const { data, error } = await supabase.from(table).select(cols).range(p * 1000, p * 1000 + 999);
+    // ordered by id, so that no row is skipped or repeated between the pages
+    const { data, error } = await supabase.from(table).select(cols).order("id").range(p * 1000, p * 1000 + 999);
     if (error) throw new Error(error.message);
     out.push(...((data || []) as any[]));
     if (!data || data.length < 1000) break;
@@ -87,6 +88,19 @@ const dateOf = (r: any) => String(r.due_date || r.paid_date || r.created_at || "
 // cell styles of the fee collection register (ruled, like the paper register)
 const regTh = "border-b border-r border-blue-400 px-2 py-1.5 text-center font-semibold text-navy";
 const regTd = "border-b border-r border-blue-300 px-2 py-1";
+
+// ---------- fee categories: Full Fee / Discounted / Free (compared with the Fee Structure) ----------
+type FeeCategory = "Full Fee" | "Discounted" | "Free" | "Not set";
+const CATEGORIES: FeeCategory[] = ["Full Fee", "Discounted", "Free", "Not set"];
+const catStyle: Record<FeeCategory, string> = {
+  "Full Fee": "border-emerald-200 bg-emerald-50 text-emerald-700",
+  Discounted: "border-amber-200 bg-amber-50 text-amber-700",
+  Free: "border-violet-200 bg-violet-50 text-violet-700",
+  "Not set": "border-slate-200 bg-slate-50 text-slate-600",
+};
+// students who left the school are not counted
+const isLeft = (s: any) => /inactive|left|struck|withdrawn|passed out/i.test(String(s?.status ?? ""));
+const gradeKey = (g: unknown) => normGrade(String(g ?? "")) || String(g ?? "").trim();
 
 function statusPill(s: string) {
   if (s === "Paid") return "bg-emerald-100 text-emerald-700";
@@ -119,6 +133,30 @@ export default function StudentFeeStatus() {
   const baseYear = registerYearFor(new Date());
   const [regYear, setRegYear] = useState(baseYear);
 
+  // fee structure (monthly fee of every class) and the chosen fee category
+  const [structure, setStructure] = useState<Record<string, number>>({});
+  const [cat, setCat] = useState<FeeCategory>("Discounted");
+
+  // discount category: a name the school types by hand for every discounted student (saved in students.discount_category)
+  const [dcDraft, setDcDraft] = useState<Record<string, string>>({});
+  const [dcState, setDcState] = useState<Record<string, "saving" | "saved" | "error">>({});
+  const [dcError, setDcError] = useState("");
+  useEffect(() => {
+    async function loadStructure() {
+      const { data, error } = await supabase.from("fee_structure").select("grade,monthly_fee");
+      if (error) {
+        console.log(error);
+        return;
+      }
+      const m: Record<string, number> = {};
+      (data || []).forEach((r: any) => {
+        m[gradeKey(r.grade)] = Number(r.monthly_fee) || 0;
+      });
+      setStructure(m);
+    }
+    loadStructure();
+  }, []);
+
   useEffect(() => {
     async function loadClassData() {
       try {
@@ -142,14 +180,87 @@ export default function StudentFeeStatus() {
     [cw, fCampus, fClass, fSection, regYear]
   );
 
+  // every student with his fee category (follows the Campus / Class / Section filters above)
+  const catRows = useMemo(() => {
+    const out = students
+      .filter(
+        (s) =>
+          !isLeft(s) &&
+          (!fCampus || sameText(s.campus, fCampus)) &&
+          (!fClass || normGrade(s.grade) === fClass) &&
+          (!fSection || sameText(s.section, fSection))
+      )
+      .map((s) => {
+        const fee = Number(s.monthly_fee) || 0;
+        const base = structure[gradeKey(s.grade)] || 0;
+        let category: FeeCategory;
+        if (s.is_free) category = "Free";
+        else if (!base || fee <= 0) category = "Not set";
+        else if (fee < base) category = "Discounted";
+        else category = "Full Fee";
+        return { s, fee: s.is_free ? 0 : fee, base, category };
+      });
+    return out.sort(
+      (a, b) =>
+        gradeNumber(a.s.grade) - gradeNumber(b.s.grade) ||
+        String(a.s.section ?? "").localeCompare(String(b.s.section ?? "")) ||
+        nameOf(a.s).localeCompare(nameOf(b.s))
+    );
+  }, [students, structure, fCampus, fClass, fSection]);
+  const catCount = (c: FeeCategory) => catRows.filter((x) => x.category === c).length;
+  const catList = catRows.filter((x) => x.category === cat);
+
+  async function saveDiscountCategory(s: any) {
+    const id = String(s.id);
+    const value = (dcDraft[id] ?? String(s.discount_category ?? "")).trim();
+    setDcState((p) => ({ ...p, [id]: "saving" }));
+    setDcError("");
+    const { error } = await supabase.from("students").update({ discount_category: value || null }).eq("id", s.id);
+    if (error) {
+      setDcState((p) => ({ ...p, [id]: "error" }));
+      setDcError(
+        /discount_category/i.test(error.message)
+          ? "The students table has no 'discount_category' column yet. Add it in Supabase (SQL Editor): ALTER TABLE public.students ADD COLUMN IF NOT EXISTS discount_category text;"
+          : "Could not save the discount category: " + error.message
+      );
+      return;
+    }
+    setStudents((prev) => prev.map((x) => (String(x.id) === id ? { ...x, discount_category: value || null } : x)));
+    setDcDraft((p) => {
+      const n = { ...p };
+      delete n[id];
+      return n;
+    });
+    setDcState((p) => ({ ...p, [id]: "saved" }));
+  }
+
+  function downloadCategoryList() {
+    if (catList.length === 0) return alert("There is nothing to download.");
+    const q = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+    const head = ["S.No", "Student Name", "Father Name", "Class", "Section", "Campus", "Category", "Student Fee", "Fee Structure", "Discount", "Discount Category"];
+    const body = catList.map((x, i) => [i + 1, nameOf(x.s), fatherOf(x.s), normGrade(x.s.grade), x.s.section || "", x.s.campus || "", x.category, x.fee, x.base, x.category === "Discounted" ? x.base - x.fee : 0, x.category === "Discounted" ? String(x.s.discount_category ?? "") : ""]);
+    const csv = "\ufeff" + [head, ...body].map((r) => r.map(q).join(",")).join("\r\n");
+    const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8;" }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `fee_category_${cat.replace(/\s+/g, "_").toLowerCase()}_${toISODate(new Date())}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
+
   useEffect(() => {
     setNow(new Date());
     async function load() {
-      const [s, f] = await Promise.all([supabase.from("students").select("*"), supabase.from("student_fees").select("*")]);
-      if (s.error) console.log(s.error);
-      if (f.error) console.log(f.error);
-      setStudents(s.data || []);
-      setFees(f.data || []);
+      // ALL students and ALL fee records (the database returns at most 1000 rows per request, so read page by page)
+      try {
+        const [s, f] = await Promise.all([readAllRows("students", "*"), readAllRows("student_fees", "*")]);
+        setStudents(s);
+        setFees(f);
+      } catch (e) {
+        console.log(e);
+      }
       setLoading(false);
     }
     load();
@@ -500,6 +611,101 @@ const body: (string | number)[][] = list.map(({ st }, i) => [
 
       {!student ? (
         <section className="flex flex-col gap-3">
+          {/* Fee categories: the student's monthly fee compared with the Fee Structure */}
+          <div className={card + " flex flex-col gap-3"}>
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-base font-semibold text-navy">Fee Categories</h2>
+                <p className="text-xs text-brand">
+                  {fCampus || "All Campuses"} | {fClass || "All Classes"} | {fSection ? "Section " + fSection : "All Sections"}
+                </p>
+                <p className="text-xs text-muted">
+                  Full Fee = the student pays the Fee Structure fee. Discounted = the student pays less than the Fee Structure fee. Free = free student. Not set = the student fee or the class fee is not set.
+                </p>
+              </div>
+              <button type="button" onClick={downloadCategoryList} className="flex shrink-0 items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs text-navy hover:bg-blue-50">
+                <Download className="size-4 text-brand" /> Download List
+              </button>
+            </div>
+            <div className="grid grid-cols-4 gap-3">
+              {CATEGORIES.map((c) => (
+                <button
+                  key={c}
+                  type="button"
+                  onClick={() => setCat(c)}
+                  className={"rounded-xl border p-3 text-left " + catStyle[c] + (cat === c ? " ring-2 ring-brand" : " opacity-80 hover:opacity-100")}
+                >
+                  <span className="block text-xs">{c}</span>
+                  <b className="block text-2xl">{loading ? "-" : catCount(c)}</b>
+                  <span className="text-[0.65rem]">students</span>
+                </button>
+              ))}
+            </div>
+            {dcError && <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-600">{dcError}</p>}
+            <div className="max-h-96 overflow-auto rounded-lg border border-slate-200">
+              <table className="w-full text-left text-xs">
+                <thead className="sticky top-0 bg-blue-50">
+                  <tr>
+                    {["#", "Student Name", "Father Name", "Class", "Campus", "Student Fee", "Fee Structure", ...(cat === "Discounted" ? ["Discount", "Discount Category"] : [])].map((h) => (
+                      <th key={h} className="whitespace-nowrap px-2 py-2 font-normal text-brand">{h}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {catList.length === 0 && (
+                    <tr><td colSpan={9} className="p-5 text-center text-muted">{loading ? "Loading..." : "No students in this category."}</td></tr>
+                  )}
+                  {catList.map((x, i) => (
+                    <tr key={x.s.id} className="border-b border-slate-100">
+                      <td className="px-2 py-1.5 text-navy">{i + 1}</td>
+                      <td className="px-2 py-1.5 text-navy">{nameOf(x.s)}</td>
+                      <td className="px-2 py-1.5 text-brand">{fatherOf(x.s) || "-"}</td>
+                      <td className="whitespace-nowrap px-2 py-1.5 text-brand">{normGrade(x.s.grade) || "-"}{x.s.section ? " - " + x.s.section : ""}</td>
+                      <td className="px-2 py-1.5 text-brand">{campusLabel(x.s.campus)}</td>
+                      <td className="px-2 py-1.5 text-navy">{x.category === "Free" ? "Free" : x.fee > 0 ? money(x.fee) : "-"}</td>
+                      <td className="px-2 py-1.5 text-brand">{x.base > 0 ? money(x.base) : "-"}</td>
+                      {cat === "Discounted" && <td className="px-2 py-1.5 font-medium text-amber-700">{money(x.base - x.fee)}</td>}
+                      {cat === "Discounted" &&
+                        (() => {
+                          const id = String(x.s.id);
+                          const savedValue = String(x.s.discount_category ?? "");
+                          const value = dcDraft[id] ?? savedValue;
+                          const changed = value.trim() !== savedValue.trim();
+                          const st = dcState[id];
+                          return (
+                            <td className="px-2 py-1">
+                              <div className="flex items-center gap-1">
+                                <input
+                                  className="w-44 rounded-md border border-slate-300 bg-white px-2 py-1 text-xs text-navy outline-none focus:border-brand"
+                                  placeholder="Type category..."
+                                  value={value}
+                                  onChange={(e) => {
+                                    setDcDraft((p) => ({ ...p, [id]: e.target.value }));
+                                    setDcState((p) => ({ ...p, [id]: undefined as any }));
+                                  }}
+                                  onKeyDown={(e) => e.key === "Enter" && changed && st !== "saving" && saveDiscountCategory(x.s)}
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => saveDiscountCategory(x.s)}
+                                  disabled={!changed || st === "saving"}
+                                  className="rounded-md bg-brand px-2.5 py-1 text-[0.7rem] font-medium text-white hover:opacity-90 disabled:opacity-40"
+                                >
+                                  {st === "saving" ? "Saving..." : "Save"}
+                                </button>
+                                {!changed && st === "saved" && <CheckCircle2 className="size-4 text-emerald-500" />}
+                                {st === "error" && <XCircle className="size-4 text-red-500" />}
+                              </div>
+                            </td>
+                          );
+                        })()}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
           <div className={card + " flex items-start justify-between gap-3"}>
             <div>
               <h2 className="text-base font-semibold text-navy">Fee Collection Register</h2>

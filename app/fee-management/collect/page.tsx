@@ -269,6 +269,28 @@ export default function CollectFee() {
   const [rowRemarks, setRowRemarks] = useState<Record<string, string>>({});
   const [remarkBusy, setRemarkBusy] = useState(false);
   const [remarkMsg, setRemarkMsg] = useState("");
+  // the small "Partial Payment" window: the user types how much of the selected fee is collected now
+  // the admin chooses the campus where the fee is being received (a campus user always uses their own campus)
+  const [recvCampus, setRecvCampus] = useState("");
+  useEffect(() => {
+    try {
+      const v = window.localStorage.getItem("fee_received_at_campus");
+      if (v) setRecvCampus(v);
+    } catch {
+      /* the choice is simply not remembered */
+    }
+  }, []);
+  function chooseRecvCampus(v: string) {
+    setRecvCampus(v);
+    try {
+      window.localStorage.setItem("fee_received_at_campus", v);
+    } catch {
+      /* ignore */
+    }
+  }
+  const [partialOpen, setPartialOpen] = useState(false);
+  const [partialAmt, setPartialAmt] = useState("");
+  const [partialErr, setPartialErr] = useState("");
   // edit the name and father name of the student
   const [studentEditOpen, setStudentEditOpen] = useState(false);
   const [editName, setEditName] = useState("");
@@ -583,8 +605,36 @@ export default function CollectFee() {
     setRemarkBusy(false);
   }
 
+  // the checks that are the same for the full and the partial payment, then the challan preview
+  function startCollect(customTotal?: number) {
+    if (isAdmin && !recvCampus) return setError("Please choose the campus where you are receiving this fee (Received At).");
+    const txnErr = transactionIdError(method, txnId);
+    if (txnErr) return setError(txnErr);
+    if (!payDate || payDate > toISO(new Date())) return setError("Please choose a valid payment date (it cannot be in the future).");
+    setError("");
+    preparePreview(customTotal);
+  }
+
+  function openPartial() {
+    setError("");
+    setPartialErr("");
+    setPartialAmt(String(payTotal));
+    setPartialOpen(true);
+  }
+
+  // OK in the Partial Payment window
+  function confirmPartial() {
+    const amt = Number(partialAmt);
+    if (!Number.isFinite(amt) || amt <= 0) return setPartialErr("Please type the amount to collect.");
+    if (!Number.isInteger(amt)) return setPartialErr("Please type a whole amount (no decimals).");
+    if (amt > payTotal) return setPartialErr(`The amount cannot be more than the selected total (${money(payTotal)}).`);
+    setPartialErr("");
+    setPartialOpen(false);
+    startCollect(amt);
+  }
+
   // ---------- Step 1: show the challan. NOTHING is saved yet. ----------
-  async function preparePreview() {
+  async function preparePreview(customTotal?: number) {
     setError("");
     if (!student) return;
     if (!canCollect) return setError("You do not have permission to collect the fee of this student.");
@@ -592,7 +642,8 @@ export default function CollectFee() {
     if (txnErr) return setError(txnErr);
     if (unpaid.length === 0) return setError(showAllFees ? "This student has no pending fees." : "This student has no pending monthly fee.");
     // the full amount of the ticked fees is collected
-    const split = splitPayment(unpaid.map(pendingOf), payTotal);
+    // a partial payment collects only the amount typed in the Partial Payment window
+    const split = splitPayment(unpaid.map(pendingOf), customTotal ?? payTotal);
     if (!split.ok) return setError(split.error);
     setBusy(true);
     const today = /^\d{4}-\d{2}-\d{2}$/.test(payDate) ? payDate : toISO(new Date());
@@ -749,6 +800,7 @@ export default function CollectFee() {
           method: payMethod,
           paidDate: today,
           transactionId: payTxn,
+          collectedCampus: isAdmin ? recvCampus : undefined,
         })
       );
       if (collectErr) setError("Fee was collected, but the collection record could not be saved: " + collectErr.message);
@@ -1128,6 +1180,15 @@ export default function CollectFee() {
                       <label className="flex flex-col gap-1 text-xs text-navy">Payment Date
                         <input type="date" disabled={previewing} className={input + " min-w-40 py-2"} value={payDate} max={toISO(new Date())} onChange={(e) => setPayDate(e.target.value)} />
                       </label>
+                      {/* only the admin chooses where the fee is received; a campus user uses their own campus */}
+                      {isAdmin && (
+                        <label className="flex flex-col gap-1 text-xs text-navy">Received At (Campus)
+                          <select className={input + " min-w-40 py-2"} disabled={previewing} value={recvCampus} onChange={(e) => chooseRecvCampus(e.target.value)}>
+                            <option value="">Choose campus...</option>
+                            {campusList.map((c) => <option key={c.name} value={c.name}>{c.name}</option>)}
+                          </select>
+                        </label>
+                      )}
                       {needsTransactionId(method) && (
                         <label className="flex flex-col gap-1 text-xs text-navy">Transaction ID
                           <input className={input + " min-w-40 py-2"} disabled={previewing} value={txnId} onChange={(e) => setTxnId(e.target.value)} placeholder={method + " transaction ID"} />
@@ -1152,20 +1213,25 @@ export default function CollectFee() {
 
                     <div className="text-xs"><span className="block text-muted">Selected total</span><b className="text-xl text-navy">{money(payTotal)}</b></div>
                   </div>
-                  <button
-                    type="button"
-                    disabled={busy || unpaid.length === 0 || previewing}
-                    onClick={() => {
-                      const txnErr = transactionIdError(method, txnId);
-                      if (txnErr) return setError(txnErr);
-                      if (!payDate || payDate > toISO(new Date())) return setError("Please choose a valid payment date (it cannot be in the future).");
-                      setError("");
-                      preparePreview();
-                    }}
-                    className="rounded-lg bg-brand px-8 py-3 text-sm font-medium text-white hover:opacity-90 disabled:opacity-50"
-                  >
-                    {busy ? "Please wait..." : "Collect Fee"}
-                  </button>
+                  <div className="flex items-center gap-3">
+                    {/* small, quiet button: opens a window to collect only a part of the selected fee */}
+                    <button
+                      type="button"
+                      disabled={busy || unpaid.length === 0 || previewing}
+                      onClick={openPartial}
+                      className="rounded-lg px-3 py-2 text-xs text-slate-400 hover:bg-slate-100 hover:text-navy disabled:opacity-40"
+                    >
+                      Partial
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy || unpaid.length === 0 || previewing}
+                      onClick={() => startCollect()}
+                      className="rounded-lg bg-brand px-8 py-3 text-sm font-medium text-white hover:opacity-90 disabled:opacity-50"
+                    >
+                      {busy ? "Please wait..." : "Collect Fee"}
+                    </button>
+                  </div>
                 </div>
               )}
 
@@ -1210,6 +1276,41 @@ export default function CollectFee() {
               )}
 
               {error && <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700">{error}</div>}
+
+              {/* Partial Payment window */}
+              {partialOpen && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+                  <div className="w-full max-w-sm rounded-xl bg-white p-5 shadow-lg">
+                    <h3 className="text-base font-semibold text-navy">Partial Payment</h3>
+                    <p className="mt-1 text-xs text-muted">
+                      Selected total: <b className="text-navy">{money(payTotal)}</b>. Type the amount that is being paid now. The rest stays pending.
+                    </p>
+                    <label className="mt-3 flex flex-col gap-1 text-xs text-navy">Amount to collect (Rs.)
+                      <input
+                        type="number"
+                        min={1}
+                        max={payTotal}
+                        autoFocus
+                        className={input + " py-2 text-sm"}
+                        value={partialAmt}
+                        onChange={(e) => {
+                          setPartialAmt(e.target.value);
+                          setPartialErr("");
+                        }}
+                        onKeyDown={(e) => e.key === "Enter" && confirmPartial()}
+                      />
+                    </label>
+                    {Number(partialAmt) > 0 && Number(partialAmt) <= payTotal && (
+                      <p className="mt-2 text-xs text-red-500">Remaining pending: {money(payTotal - Number(partialAmt))}</p>
+                    )}
+                    {partialErr && <div className="mt-2 rounded-lg border border-red-200 bg-red-50 p-2 text-xs text-red-700">{partialErr}</div>}
+                    <div className="mt-4 flex justify-end gap-2">
+                      <button type="button" onClick={() => setPartialOpen(false)} className="rounded-lg border border-slate-300 px-4 py-2 text-sm text-navy hover:bg-slate-50">Cancel</button>
+                      <button type="button" onClick={confirmPartial} className="rounded-lg bg-brand px-5 py-2 text-sm font-medium text-white hover:opacity-90">Collect This Amount</button>
+                    </div>
+                  </div>
+                </div>
+              )}
 
               {/* step 3 popup: shown when the print window closes */}
               {askSave && draft && (
