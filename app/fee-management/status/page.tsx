@@ -141,6 +141,11 @@ export default function StudentFeeStatus() {
   const [dcDraft, setDcDraft] = useState<Record<string, string>>({});
   const [dcState, setDcState] = useState<Record<string, "saving" | "saved" | "error">>({});
   const [dcError, setDcError] = useState("");
+
+  // fees of one month that were received in another month (e.g. September fees received in December)
+  const [feeMonth, setFeeMonth] = useState(""); // the month the fee belongs to, YYYY-MM
+  const [rcvMonth, setRcvMonth] = useState(""); // the month the money was received, YYYY-MM
+  const [rcvType, setRcvType] = useState("");
   useEffect(() => {
     async function loadStructure() {
       const { data, error } = await supabase.from("fee_structure").select("grade,monthly_fee");
@@ -209,6 +214,93 @@ export default function StudentFeeStatus() {
   }, [students, structure, fCampus, fClass, fSection]);
   const catCount = (c: FeeCategory) => catRows.filter((x) => x.category === c).length;
   const catList = catRows.filter((x) => x.category === cat);
+
+  // ---------- fees received by month ----------
+  const ymOk = (v: string) => /^\d{4}-\d{2}$/.test(v);
+  const ymLabel = (ym: string) => {
+    const [y, m] = ym.split("-");
+    return new Date(Number(y), Number(m) - 1, 1).toLocaleDateString("en-US", { month: "long", year: "numeric" });
+  };
+  // the month a fee belongs to (period), or the month of its due date when the period is empty
+  const feeMonthOf = (r: any) => (ymOk(String(r.period ?? "")) ? String(r.period) : dateOf(r).slice(0, 7));
+  const rcvMonthOf = (r: any) => String(r.paid_date ?? "").slice(0, 7);
+
+  const feeMonthOptions = useMemo(() => {
+    const a = new Set<string>();
+    fees.forEach((r) => {
+      const m = feeMonthOf(r);
+      if (ymOk(m)) a.add(m);
+    });
+    return Array.from(a).sort();
+  }, [fees]);
+  const rcvMonthOptions = useMemo(() => {
+    const a = new Set<string>();
+    fees.forEach((r) => {
+      const m = rcvMonthOf(r);
+      if (ymOk(m) && paidOf(r) > 0) a.add(m);
+    });
+    return Array.from(a).sort();
+  }, [fees]);
+  const rcvTypeOptions = useMemo(() => {
+    const a = new Set<string>();
+    fees.forEach((r) => {
+      if (paidOf(r) > 0) a.add(paymentTypeLabel(r.fee_type));
+    });
+    return Array.from(a).sort();
+  }, [fees]);
+
+  // every payment of the chosen fee month that was received in the chosen month (follows the Campus / Class / Section filters above)
+  const rcvRows = useMemo(() => {
+    if (!feeMonth || !rcvMonth) return [];
+    const byId = new Map<string, any>();
+    students.forEach((s) => byId.set(String(s.id), s));
+    return fees
+      .filter((r) => paidOf(r) > 0 && feeMonthOf(r) === feeMonth && rcvMonthOf(r) === rcvMonth && (!rcvType || paymentTypeLabel(r.fee_type) === rcvType))
+      .map((r) => ({ r, s: byId.get(String(r.student_id)) as any }))
+      .filter(
+        ({ r, s }) =>
+          (!fCampus || sameText(r.campus || s?.campus, fCampus)) &&
+          (!fClass || normGrade(s?.grade ?? r.grade) === fClass) &&
+          (!fSection || sameText(s?.section, fSection))
+      )
+      .sort(
+        (a, b) =>
+          gradeNumber(a.s?.grade ?? a.r.grade) - gradeNumber(b.s?.grade ?? b.r.grade) ||
+          String(a.s?.section ?? "").localeCompare(String(b.s?.section ?? "")) ||
+          String(a.s ? nameOf(a.s) : a.r.student_name ?? "").localeCompare(String(b.s ? nameOf(b.s) : b.r.student_name ?? ""))
+      );
+  }, [fees, students, feeMonth, rcvMonth, rcvType, fCampus, fClass, fSection]);
+  const rcvTotal = rcvRows.reduce((t, x) => t + paidOf(x.r), 0);
+  const rcvStudents = new Set(rcvRows.map((x) => String(x.r.student_id ?? x.r.student_name))).size;
+
+  function downloadReceivedList() {
+    if (rcvRows.length === 0) return alert("There is nothing to download.");
+    const q = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+    const head = ["S.No", "Student Name", "Father Name", "Class", "Section", "Campus", "Fee Month", "Fee Type", "Fee Amount", "Paid Amount", "Payment Date", "Status"];
+    const body = rcvRows.map(({ r, s }, i) => [
+      i + 1,
+      s ? nameOf(s) : String(r.student_name || ""),
+      s ? fatherOf(s) : "",
+      normGrade(s?.grade ?? r.grade) || "",
+      s?.section || "",
+      r.campus || s?.campus || "",
+      ymLabel(feeMonth),
+      paymentTypeLabel(r.fee_type),
+      amountOf(r),
+      paidOf(r),
+      String(r.paid_date || "").slice(0, 10),
+      statusOf(r),
+    ]);
+    const csv = "\ufeff" + [head, ...body].map((r) => r.map(q).join(",")).join("\r\n");
+    const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8;" }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `fees_of_${feeMonth}_received_in_${rcvMonth}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
 
   async function saveDiscountCategory(s: any) {
     const id = String(s.id);
@@ -704,6 +796,120 @@ const body: (string | number)[][] = list.map(({ st }, i) => [
                 </tbody>
               </table>
             </div>
+          </div>
+
+          {/* Fees of one month that were received in another month */}
+          <div className={card + " flex flex-col gap-3"}>
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-base font-semibold text-navy">Fees Received by Month</h2>
+                <p className="text-xs text-brand">
+                  {fCampus || "All Campuses"} | {fClass || "All Classes"} | {fSection ? "Section " + fSection : "All Sections"}
+                </p>
+                <p className="text-xs text-muted">
+                  Choose the month the fee belongs to and the month the money was received. For example: the September fees that were received in December.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={downloadReceivedList}
+                disabled={rcvRows.length === 0}
+                className="flex shrink-0 items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs text-navy hover:bg-blue-50 disabled:opacity-50"
+              >
+                <Download className="size-4 text-brand" /> Download List
+              </button>
+            </div>
+            <div className="grid grid-cols-3 gap-3">
+              <div className={box}>
+                <Calendar className="size-5 text-brand" />
+                <div className="w-full">
+                  <span className="block text-[0.6rem] text-muted">Fee of the month</span>
+                  <select className="w-full bg-transparent text-xs outline-none" value={feeMonth} onChange={(e) => setFeeMonth(e.target.value)}>
+                    <option value="">Select month</option>
+                    {feeMonthOptions.map((m) => <option key={m} value={m}>{ymLabel(m)}</option>)}
+                  </select>
+                </div>
+              </div>
+              <div className={box}>
+                <Calendar className="size-5 text-brand" />
+                <div className="w-full">
+                  <span className="block text-[0.6rem] text-muted">Received in the month</span>
+                  <select className="w-full bg-transparent text-xs outline-none" value={rcvMonth} onChange={(e) => setRcvMonth(e.target.value)}>
+                    <option value="">Select month</option>
+                    {rcvMonthOptions.map((m) => <option key={m} value={m}>{ymLabel(m)}</option>)}
+                  </select>
+                </div>
+              </div>
+              <div className={box}>
+                <BookOpen className="size-5 text-brand" />
+                <div className="w-full">
+                  <span className="block text-[0.6rem] text-muted">Fee type</span>
+                  <select className="w-full bg-transparent text-xs outline-none" value={rcvType} onChange={(e) => setRcvType(e.target.value)}>
+                    <option value="">All fee types</option>
+                    {rcvTypeOptions.map((t) => <option key={t} value={t}>{t}</option>)}
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            {!feeMonth || !rcvMonth ? (
+              <div className="rounded-lg border border-dashed border-slate-300 p-6 text-center text-xs text-muted">
+                {loading ? "Loading..." : "Select both months to see the fees."}
+              </div>
+            ) : (
+              <>
+                <div className="grid grid-cols-3 gap-3">
+                  <div className="rounded-xl border border-blue-200 bg-blue-50 p-3">
+                    <span className="block text-xs text-brand">{ymLabel(feeMonth)} fees received in {ymLabel(rcvMonth)}</span>
+                    <b className="block text-2xl text-brand">{rcvRows.length}</b>
+                    <span className="text-[0.65rem] text-brand">payments</span>
+                  </div>
+                  <div className="rounded-xl border border-violet-200 bg-violet-50 p-3">
+                    <span className="block text-xs text-violet-700">Students</span>
+                    <b className="block text-2xl text-violet-700">{rcvStudents}</b>
+                    <span className="text-[0.65rem] text-violet-700">students paid</span>
+                  </div>
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3">
+                    <span className="block text-xs text-emerald-700">Amount received</span>
+                    <b className="block text-2xl text-emerald-700">{money(rcvTotal)}</b>
+                    <span className="text-[0.65rem] text-emerald-700">in {ymLabel(rcvMonth)}</span>
+                  </div>
+                </div>
+                <div className="max-h-96 overflow-auto rounded-lg border border-slate-200">
+                  <table className="w-full text-left text-xs">
+                    <thead className="sticky top-0 bg-blue-50">
+                      <tr>
+                        {["#", "Student Name", "Father Name", "Class", "Campus", "Fee Type", "Fee Amount", "Paid Amount", "Payment Date", "Status"].map((h) => (
+                          <th key={h} className="whitespace-nowrap px-2 py-2 font-normal text-brand">{h}</th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {rcvRows.length === 0 && (
+                        <tr><td colSpan={10} className="p-5 text-center text-muted">No {ymLabel(feeMonth)} fees were received in {ymLabel(rcvMonth)}.</td></tr>
+                      )}
+                      {rcvRows.map(({ r, s }, i) => {
+                        const st = statusOf(r);
+                        return (
+                          <tr key={r.id ?? i} className="border-b border-slate-100">
+                            <td className="px-2 py-1.5 text-navy">{i + 1}</td>
+                            <td className="px-2 py-1.5 text-navy">{s ? nameOf(s) : String(r.student_name || "-")}</td>
+                            <td className="px-2 py-1.5 text-brand">{s ? fatherOf(s) || "-" : "-"}</td>
+                            <td className="whitespace-nowrap px-2 py-1.5 text-brand">{normGrade(s?.grade ?? r.grade) || "-"}{s?.section ? " - " + s.section : ""}</td>
+                            <td className="px-2 py-1.5 text-brand">{campusLabel(r.campus || s?.campus)}</td>
+                            <td className="px-2 py-1.5 text-brand">{paymentTypeLabel(r.fee_type)}</td>
+                            <td className="px-2 py-1.5 text-brand">{money(amountOf(r))}</td>
+                            <td className="px-2 py-1.5 font-medium text-emerald-700">{money(paidOf(r))}</td>
+                            <td className="whitespace-nowrap px-2 py-1.5 text-brand">{r.paid_date ? fmtDate(String(r.paid_date)) : "-"}</td>
+                            <td className="px-2 py-1.5"><span className={"rounded-md px-2 py-0.5 " + statusPill(st)}>{st}</span></td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            )}
           </div>
 
           <div className={card + " flex items-start justify-between gap-3"}>

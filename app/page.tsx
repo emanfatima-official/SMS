@@ -1,7 +1,7 @@
 "use client";
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import Link from "next/link";
 import { Bell, Building2, Calendar, ChevronDown, Zap, FileText, Eye, User, Users, Wallet, Receipt, Lock, X, Search } from "lucide-react";
 import { campuses } from "@/components/campusData";
@@ -48,6 +48,8 @@ const pctOf = (n: number, t: number) => (t ? (n / t) * 100 : 0);
 const toISO = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 const gradeKey = (g: unknown) => (/^\d+$/.test(String(g ?? "").trim()) ? "Grade " + String(g).trim() : String(g ?? "").trim());
 const feeDate = (r: any) => String(r.due_date || r.created_at || "").slice(0, 10);
+// the month a fee belongs to (its period, YYYY-MM), or the month of its due date when the period is empty
+const feeMonthOfRow = (r: any) => (/^\d{4}-\d{2}$/.test(String(r.period ?? "")) ? String(r.period) : feeDate(r).slice(0, 7));
 const pendingOf = (r: any) =>
   norm(r.status) === "paid" || (num(r.amount) > 0 && num(r.paid_amount) >= num(r.amount)) ? 0 : Math.max(0, num(r.amount) - num(r.paid_amount));
 
@@ -209,12 +211,16 @@ function BarChart({
   loading,
   selected,
   onBarClick,
+  unit = "money",
+  highlightKey,
 }: {
   data: { key: string; label: string; values: number[] }[];
   names: string[];
   loading: boolean;
   selected?: { key: string; idx: number } | null;
   onBarClick?: (key: string, idx: number) => void;
+  unit?: "money" | "count";
+  highlightKey?: string;
 }) {
   const max = Math.max(0, ...data.flatMap((m) => m.values));
   const step = niceStep(max);
@@ -238,13 +244,13 @@ function BarChart({
             ))}
             <div className="absolute inset-0 flex">
               {data.map((m) => (
-                <div key={m.key} className="flex h-full min-w-0 flex-1 items-end justify-center gap-0.5 px-0.5">
+                <div key={m.key} className={"flex h-full min-w-0 flex-1 items-end justify-center gap-0.5 px-0.5" + (highlightKey === m.key ? " rounded-t bg-blue-100/70" : "")}>
                   {m.values.map((v, i) => {
                     const isSel = !!selected && selected.key === m.key && selected.idx === i;
                     return (
                       <div
                         key={i}
-                        title={`${names[i]} - ${m.label}: ${money(v)}`}
+                        title={`${names[i]} - ${m.label}: ${unit === "count" ? v.toLocaleString() : money(v)}`}
                         onClick={onBarClick ? () => onBarClick(m.key, i) : undefined}
                         className={"w-2.5 max-w-[30%] rounded-t " + (onBarClick ? "cursor-pointer hover:opacity-80 " : "") + (isSel ? "outline outline-2 outline-offset-1 outline-slate-700" : "")}
                         style={{ height: loading ? 0 : (v / axisMax) * 100 + "%", minHeight: v > 0 ? 2 : 0, background: campusColor(names[i]) }}
@@ -257,7 +263,7 @@ function BarChart({
           </div>
           <div className="flex">
             {data.map((m) => (
-              <div key={m.key} className="min-w-0 flex-1 whitespace-nowrap pt-1 text-center text-[0.58rem] text-slate-700">{m.label}</div>
+              <div key={m.key} className={"min-w-0 flex-1 whitespace-nowrap pt-1 text-center text-[0.58rem] " + (highlightKey === m.key ? "font-bold text-navy" : "text-slate-700")}>{m.label}</div>
             ))}
           </div>
         </div>
@@ -309,6 +315,10 @@ export default function Dashboard() {
   const [chartDays, setChartDays] = useState("10");
   // the bar of the expenses chart that was clicked (to see which expenses it is made of)
   const [expSel, setExpSel] = useState<{ key: string; idx: number } | null>(null);
+  // the Fees Received by Month chart: the month the fee belongs to, the month it was received in ("" = the default), and what the bars show
+  const [feeSelState, setFeeSelState] = useState("");
+  const [rcvSelState, setRcvSelState] = useState("");
+  const [lateMetric, setLateMetric] = useState<"count" | "amount">("count");
   // the list of students that is open on the screen: all students, or the students of one campus
   const [studentList, setStudentList] = useState<{ title: string; campusKey: string } | null>(null);
   const [listSearch, setListSearch] = useState("");
@@ -334,7 +344,7 @@ export default function Dashboard() {
       const [t, c, f, a, ap, le, st, fs] = await Promise.all([
         fetchAll("teachers", "*"),
         fetchClasses(),
-        fetchAll("student_fees", "id,student_name,grade,campus,fee_type,amount,paid_amount,status,due_date,paid_date,receipt_no,created_at", "id"),
+        fetchAll("student_fees", "id,student_name,grade,campus,fee_type,period,amount,paid_amount,status,due_date,paid_date,receipt_no,created_at", "id"),
         fetchAttendance(toISO(from)),
         fetchAll("applications", "name,grade,status,campus,created_at"),
         fetchLedger(),
@@ -468,6 +478,49 @@ export default function Dashboard() {
       .sort((a, b) => num(b.amount) - num(a.amount));
     return { campus: campusShort(c.name), key: expSel.key, rows, total: rows.reduce((t, e) => t + num(e.amount), 0) };
   })();
+
+  // ---------- Fees Received by Month: the fees of one month, and the month each of them was received in ----------
+  // default: last month's fees, received this month
+  const feeSel = feeSelState || lastMonthKey;
+  const rcvSel = rcvSelState || thisMonthKey;
+  // received month -> campus -> how many fees and how much money (only the fees of the chosen fee month)
+  const lateData = useMemo(() => {
+    const out = new Map<string, Map<string, { count: number; amount: number }>>();
+    fees.forEach((r) => {
+      const paid = num(r.paid_amount);
+      const rm = String(r.paid_date || "").slice(0, 7);
+      if (paid <= 0 || !/^\d{4}-\d{2}$/.test(rm) || feeMonthOfRow(r) !== feeSel) return;
+      const byCampus = out.get(rm) || new Map<string, { count: number; amount: number }>();
+      const cur = byCampus.get(ck(r.campus)) || { count: 0, amount: 0 };
+      cur.count += 1;
+      cur.amount += paid;
+      byCampus.set(ck(r.campus), cur);
+      out.set(rm, byCampus);
+    });
+    return out;
+  }, [fees, feeSel]);
+  // the months of the two dropdowns: every month that has a fee or a payment
+  const monthChoices = useMemo(() => {
+    const a = new Set<string>();
+    fees.forEach((r) => {
+      const fm = feeMonthOfRow(r);
+      if (/^\d{4}-\d{2}$/.test(fm)) a.add(fm);
+      const rm = String(r.paid_date || "").slice(0, 7);
+      if (/^\d{4}-\d{2}$/.test(rm)) a.add(rm);
+    });
+    return Array.from(a);
+  }, [fees]);
+  const monthList = Array.from(new Set([...monthChoices, feeSel, rcvSel])).sort();
+  const lateMonths = Array.from(new Set([...Array.from(lateData.keys()), rcvSel])).sort().slice(-12);
+  const lateAgg = (rm: string, c: { name: string }) => lateData.get(rm)?.get(ck(c.name)) || { count: 0, amount: 0 };
+  const lateChart = lateMonths.map((rm) => ({
+    key: rm,
+    label: new Date(rm + "-01T12:00:00").toLocaleDateString("en-GB", { month: "short", year: "2-digit" }),
+    values: shownCampuses.map((c) => (lateMetric === "count" ? lateAgg(rm, c).count : lateAgg(rm, c).amount)),
+  }));
+  const lateSel = shownCampuses.map((c) => ({ name: campusShort(c.name), ...lateAgg(rcvSel, c) }));
+  const lateCount = lateSel.reduce((t, c) => t + c.count, 0);
+  const lateAmount = lateSel.reduce((t, c) => t + c.amount, 0);
 
   // ---------- Teachers ----------
   const activeTeachers = teachers.filter((t) => !["left", "inactive", "resigned", "terminated"].includes(norm(t.status)));
@@ -710,7 +763,7 @@ export default function Dashboard() {
         </div>
 
         {/* Right column (3 rows tall): Quick Actions + Recent Activity. Recent Activity scrolls inside its own box. */}
-        <div className="relative col-start-3 row-span-3 row-start-1">
+        <div className="relative col-start-3 row-span-4 row-start-1">
           <div className="absolute inset-0 flex flex-col gap-3">
             <div className={card + " shrink-0"}>
               <h3 className="mb-2 flex items-center gap-2 text-base font-semibold text-navy"><Zap className="size-4" /> Quick Actions</h3>
@@ -831,8 +884,73 @@ export default function Dashboard() {
           )}
         </div>
 
-        {/* Row 3, left: Classes - the active students of the school and of every campus */}
-        <div className={card + " col-start-1 row-start-3 flex h-full flex-col"}>
+        {/* Row 3, wide (right above Classes and Teachers): the fees of one month, by the month they were received in */}
+        <div className={card + " col-span-2 col-start-1 row-start-3"}>
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <h3 className="flex items-center gap-2 text-base font-semibold text-navy"><Calendar className="size-4 text-brand" /> Fees Received by Month</h3>
+            <div className="flex flex-wrap items-center gap-2 text-xs text-navy">
+              <span>Fee of</span>
+              <select className={field} value={feeSel} onChange={(e) => setFeeSelState(e.target.value)} aria-label="Fee of the month">
+                {monthList.map((m) => <option key={m} value={m}>{monthName(m)}</option>)}
+              </select>
+              <span>received in</span>
+              <select className={field} value={rcvSel} onChange={(e) => setRcvSelState(e.target.value)} aria-label="Received in the month">
+                {monthList.map((m) => <option key={m} value={m}>{monthName(m)}</option>)}
+              </select>
+              <div className="flex overflow-hidden rounded-lg border border-slate-300 text-[0.7rem]">
+                {([["count", "No. of fees"], ["amount", "Amount"]] as const).map(([v, t]) => (
+                  <button
+                    key={v}
+                    type="button"
+                    onClick={() => setLateMetric(v)}
+                    className={"px-2.5 py-1.5 " + (lateMetric === v ? "bg-brand text-white" : "bg-white text-navy hover:bg-blue-50")}
+                  >
+                    {t}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+          <div className="grid grid-cols-[15rem_1fr] gap-4">
+            <div className="flex flex-col justify-center rounded-xl bg-blue-50 p-3">
+              <p className="text-xs font-medium text-navy">
+                {monthName(feeSel)} fees received in {monthName(rcvSel)}
+              </p>
+              <p className="mb-2 text-[0.65rem] text-slate-700">{campus ? campusShort(campus) : "All campuses"}</p>
+              <div>
+                <b className="text-3xl text-navy">{loading ? "-" : lateCount.toLocaleString()}</b>
+                <span className="ml-1 text-xs text-slate-700">fees</span>
+              </div>
+              <b className="text-lg text-navy">{loading ? "-" : money(lateAmount)}</b>
+              {shownCampuses.length > 1 && (
+                <div className="mt-2 flex flex-col gap-1 text-[0.68rem] text-navy">
+                  {lateSel.map((c) => (
+                    <span key={c.name} className="flex items-center gap-1.5">
+                      <i className="inline-block size-2 shrink-0 rounded-full" style={{ background: campusColor(c.name) }} />
+                      {c.name}: <b>{loading ? "-" : c.count.toLocaleString()}</b> ({loading ? "-" : money(c.amount)})
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+            <div className="min-w-0">
+              <BarChart
+                data={lateChart}
+                names={campusNames}
+                loading={loading}
+                unit={lateMetric === "count" ? "count" : "money"}
+                highlightKey={rcvSel}
+                onBarClick={(key) => setRcvSelState(key)}
+              />
+              <p className="mt-2 text-center text-[0.62rem] text-slate-600">
+                The bars show in which month the fees of {monthName(feeSel)} were received. Click a bar to choose that month.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {/* Row 4, left: Classes - the active students of the school and of every campus */}
+        <div className={card + " col-start-1 row-start-4 flex h-full flex-col"}>
           <div className="mb-2 flex items-center justify-between gap-2">
             <h3 className="flex items-center gap-2 text-base font-semibold text-navy"><Users className="size-4 text-brand" /> Classes &amp; Students</h3>
             <Link href={ROUTES.classes} className="text-[0.7rem] font-medium text-brand hover:underline">Open Classes</Link>
@@ -849,6 +967,7 @@ export default function Dashboard() {
               {show(totalClasses)} classes | {show(totalSections)} sections | click to see the list
             </span>
           </button>
+          {!campus && (
           <div className="mt-2 grid grid-cols-3 gap-2">
             {shownCampuses.map((c) => (
               <button
@@ -864,10 +983,11 @@ export default function Dashboard() {
               </button>
             ))}
           </div>
+          )}
         </div>
 
-        {/* Row 3, middle: Teachers */}
-        <div className={card + " col-start-2 row-start-3 flex h-full flex-col"}>
+        {/* Row 4, middle: Teachers */}
+        <div className={card + " col-start-2 row-start-4 flex h-full flex-col"}>
           <div className="mb-2 flex items-center justify-between gap-2">
             <h3 className="flex items-center gap-2 text-base font-semibold text-navy"><User className="size-4 text-brand" /> Teachers</h3>
             <Link href={ROUTES.teacherAttendance} className="text-[0.7rem] font-medium text-brand hover:underline">Attendance</Link>
@@ -879,6 +999,7 @@ export default function Dashboard() {
               {isToday ? "Present today" : "Present on " + dayShort}: <b>{show(teachersPresent)}</b>
             </span>
           </div>
+          {!campus && (
           <div className="mt-2 grid grid-cols-3 gap-2">
             {shownCampuses.map((c) => (
               <div key={c.name} className="rounded-lg border p-2 text-center" style={{ borderColor: campusColor(c.name) + "66", background: campusColor(c.name) + "12" }}>
@@ -888,16 +1009,17 @@ export default function Dashboard() {
               </div>
             ))}
           </div>
+          )}
         </div>
 
         {/* More details: the attendance of the students and the teachers */}
-        <div className="col-span-3 col-start-1 row-start-4 grid grid-cols-2 gap-3">
+        <div className="col-span-3 col-start-1 row-start-5 grid grid-cols-2 gap-3">
           <AttendanceCard title="Student Attendance" icon={<Calendar className="size-4 text-brand" />} rows={studentAtt} today={todayIso} day={day} loading={loading} href={ROUTES.studentAttendance} />
           <AttendanceCard title="Teacher Attendance" icon={<User className="size-4 text-brand" />} rows={teacherAtt} today={todayIso} day={day} loading={loading} href={ROUTES.teacherAttendance} />
         </div>
 
         {/* More details: Class-wise Fee Collection */}
-        <div className={card + " col-span-3 col-start-1 row-start-5"}>
+        <div className={card + " col-span-3 col-start-1 row-start-6"}>
           <div className="mb-2 flex items-center">
             <h3 className="mr-auto text-base font-semibold text-navy">Class-wise Fee Collection</h3>
             <select className={field} value={period} onChange={(e) => setPeriod(e.target.value)}>
