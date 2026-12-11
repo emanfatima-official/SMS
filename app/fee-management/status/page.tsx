@@ -136,6 +136,11 @@ export default function StudentFeeStatus() {
   // fee structure (monthly fee of every class) and the chosen fee category
   const [structure, setStructure] = useState<Record<string, number>>({});
   const [cat, setCat] = useState<FeeCategory>("Discounted");
+
+  // discount category: a name the school types by hand for every discounted student (saved in students.discount_category)
+  const [dcDraft, setDcDraft] = useState<Record<string, string>>({});
+  const [dcState, setDcState] = useState<Record<string, "saving" | "saved" | "error">>({});
+  const [dcError, setDcError] = useState("");
   useEffect(() => {
     async function loadStructure() {
       const { data, error } = await supabase.from("fee_structure").select("grade,monthly_fee");
@@ -205,11 +210,35 @@ export default function StudentFeeStatus() {
   const catCount = (c: FeeCategory) => catRows.filter((x) => x.category === c).length;
   const catList = catRows.filter((x) => x.category === cat);
 
+  async function saveDiscountCategory(s: any) {
+    const id = String(s.id);
+    const value = (dcDraft[id] ?? String(s.discount_category ?? "")).trim();
+    setDcState((p) => ({ ...p, [id]: "saving" }));
+    setDcError("");
+    const { error } = await supabase.from("students").update({ discount_category: value || null }).eq("id", s.id);
+    if (error) {
+      setDcState((p) => ({ ...p, [id]: "error" }));
+      setDcError(
+        /discount_category/i.test(error.message)
+          ? "The students table has no 'discount_category' column yet. Add it in Supabase (SQL Editor): ALTER TABLE public.students ADD COLUMN IF NOT EXISTS discount_category text;"
+          : "Could not save the discount category: " + error.message
+      );
+      return;
+    }
+    setStudents((prev) => prev.map((x) => (String(x.id) === id ? { ...x, discount_category: value || null } : x)));
+    setDcDraft((p) => {
+      const n = { ...p };
+      delete n[id];
+      return n;
+    });
+    setDcState((p) => ({ ...p, [id]: "saved" }));
+  }
+
   function downloadCategoryList() {
     if (catList.length === 0) return alert("There is nothing to download.");
     const q = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
-    const head = ["S.No", "Student Name", "Father Name", "Class", "Section", "Campus", "Category", "Student Fee", "Fee Structure", "Discount"];
-    const body = catList.map((x, i) => [i + 1, nameOf(x.s), fatherOf(x.s), normGrade(x.s.grade), x.s.section || "", x.s.campus || "", x.category, x.fee, x.base, x.category === "Discounted" ? x.base - x.fee : 0]);
+    const head = ["S.No", "Student Name", "Father Name", "Class", "Section", "Campus", "Category", "Student Fee", "Fee Structure", "Discount", "Discount Category"];
+    const body = catList.map((x, i) => [i + 1, nameOf(x.s), fatherOf(x.s), normGrade(x.s.grade), x.s.section || "", x.s.campus || "", x.category, x.fee, x.base, x.category === "Discounted" ? x.base - x.fee : 0, x.category === "Discounted" ? String(x.s.discount_category ?? "") : ""]);
     const csv = "\ufeff" + [head, ...body].map((r) => r.map(q).join(",")).join("\r\n");
     const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8;" }));
     const a = document.createElement("a");
@@ -612,18 +641,19 @@ const body: (string | number)[][] = list.map(({ st }, i) => [
                 </button>
               ))}
             </div>
+            {dcError && <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-600">{dcError}</p>}
             <div className="max-h-96 overflow-auto rounded-lg border border-slate-200">
               <table className="w-full text-left text-xs">
                 <thead className="sticky top-0 bg-blue-50">
                   <tr>
-                    {["#", "Student Name", "Father Name", "Class", "Campus", "Student Fee", "Fee Structure", ...(cat === "Discounted" ? ["Discount"] : [])].map((h) => (
+                    {["#", "Student Name", "Father Name", "Class", "Campus", "Student Fee", "Fee Structure", ...(cat === "Discounted" ? ["Discount", "Discount Category"] : [])].map((h) => (
                       <th key={h} className="whitespace-nowrap px-2 py-2 font-normal text-brand">{h}</th>
                     ))}
                   </tr>
                 </thead>
                 <tbody>
                   {catList.length === 0 && (
-                    <tr><td colSpan={8} className="p-5 text-center text-muted">{loading ? "Loading..." : "No students in this category."}</td></tr>
+                    <tr><td colSpan={9} className="p-5 text-center text-muted">{loading ? "Loading..." : "No students in this category."}</td></tr>
                   )}
                   {catList.map((x, i) => (
                     <tr key={x.s.id} className="border-b border-slate-100">
@@ -635,6 +665,40 @@ const body: (string | number)[][] = list.map(({ st }, i) => [
                       <td className="px-2 py-1.5 text-navy">{x.category === "Free" ? "Free" : x.fee > 0 ? money(x.fee) : "-"}</td>
                       <td className="px-2 py-1.5 text-brand">{x.base > 0 ? money(x.base) : "-"}</td>
                       {cat === "Discounted" && <td className="px-2 py-1.5 font-medium text-amber-700">{money(x.base - x.fee)}</td>}
+                      {cat === "Discounted" &&
+                        (() => {
+                          const id = String(x.s.id);
+                          const savedValue = String(x.s.discount_category ?? "");
+                          const value = dcDraft[id] ?? savedValue;
+                          const changed = value.trim() !== savedValue.trim();
+                          const st = dcState[id];
+                          return (
+                            <td className="px-2 py-1">
+                              <div className="flex items-center gap-1">
+                                <input
+                                  className="w-44 rounded-md border border-slate-300 bg-white px-2 py-1 text-xs text-navy outline-none focus:border-brand"
+                                  placeholder="Type category..."
+                                  value={value}
+                                  onChange={(e) => {
+                                    setDcDraft((p) => ({ ...p, [id]: e.target.value }));
+                                    setDcState((p) => ({ ...p, [id]: undefined as any }));
+                                  }}
+                                  onKeyDown={(e) => e.key === "Enter" && changed && st !== "saving" && saveDiscountCategory(x.s)}
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => saveDiscountCategory(x.s)}
+                                  disabled={!changed || st === "saving"}
+                                  className="rounded-md bg-brand px-2.5 py-1 text-[0.7rem] font-medium text-white hover:opacity-90 disabled:opacity-40"
+                                >
+                                  {st === "saving" ? "Saving..." : "Save"}
+                                </button>
+                                {!changed && st === "saved" && <CheckCircle2 className="size-4 text-emerald-500" />}
+                                {st === "error" && <XCircle className="size-4 text-red-500" />}
+                              </div>
+                            </td>
+                          );
+                        })()}
                     </tr>
                   ))}
                 </tbody>
