@@ -22,7 +22,6 @@ import {
   EyeOff,
 } from "lucide-react";
 import { campuses } from "@/components/campusData";
-import { pendingMonthNames } from "@/components/feeRegister";
 import { supabase } from "@/components/supabaseClient";
 import { GRADES, normGrade } from "@/components/gradeData";
 import { useProfile } from "@/components/profileContext";
@@ -108,6 +107,46 @@ const studentKey = (r: any) =>
   r.student_id
     ? String(r.student_id)
     : [r.student_name, normGrade(r.grade), r.roll_no].map((v) => String(v ?? "").trim().toLowerCase()).join("|") || String(r.id);
+
+// ---------- pending months text ----------
+const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const ymName = (ym: string) => `${MON[Number(ym.slice(5, 7)) - 1]}-${ym.slice(2, 4)}`;
+const nextYm = (ym: string) => {
+  const y = Number(ym.slice(0, 4));
+  const m = Number(ym.slice(5, 7));
+  return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, "0")}`;
+};
+// up to 3 pending months: every name, like "Oct-26, Nov-26 (2 months)"
+// more than 3: a range, like "Feb-26 - Jun-26 (5 months)"
+function pendingMonthsText(yms: string[]) {
+  const list = Array.from(new Set(yms)).sort();
+  if (list.length === 0) return "";
+  const count = `(${list.length} ${list.length === 1 ? "month" : "months"})`;
+  if (list.length <= 3) return `${list.map(ymName).join(", ")} ${count}`;
+  const runs: string[][] = [];
+  list.forEach((ym) => {
+    const lastRun = runs[runs.length - 1];
+    if (lastRun && nextYm(lastRun[lastRun.length - 1]) === ym) lastRun.push(ym);
+    else runs.push([ym]);
+  });
+  const text = runs.map((r) => (r.length === 1 ? ymName(r[0]) : `${ymName(r[0])} - ${ymName(r[r.length - 1])}`)).join(", ");
+  return `${text} ${count}`;
+}
+
+// the contact number of a student: the first filled phone / contact / mobile column of the student record
+const CONTACT_NAMES = ["contactnumber", "contactno", "contact", "fathercontact", "fatherphone", "fathermobile", "fathercontactno", "phone", "phonenumber", "phoneno", "mobile", "mobilenumber", "mobileno", "whatsapp", "guardiancontact", "parentcontact", "parentphone"];
+function contactOf(st: any): string {
+  if (!st) return "";
+  const keys = Object.keys(st);
+  const norm = (k: string) => k.toLowerCase().replace(/[^a-z0-9]/g, "");
+  const val = (k: string) => String(st[k] ?? "").trim();
+  for (const n of CONTACT_NAMES) {
+    const k = keys.find((x) => norm(x) === n && val(x));
+    if (k) return val(k);
+  }
+  const k = keys.find((x) => /phone|contact|mobile|cell/i.test(x) && val(x));
+  return k ? val(k) : "";
+}
 
 interface Filters {
   campus: string;
@@ -229,8 +268,9 @@ export default function FeeReports() {
     key: string;
     label: string;
     cls: string;
-    campus: string;
-    months: string; // names of the pending months, e.g. "Oct, Nov"
+    father: string;
+    contact: string;
+    months: string; // names of the pending months, e.g. "Oct-26, Nov-26 (2 months)"
     total: number;
     paid: number;
     pending: number;
@@ -269,7 +309,8 @@ export default function FeeReports() {
           key: k,
           label: k,
           cls: String(c.count),
-          campus: "",
+          father: "",
+          contact: "",
           months: "",
           total: c.total,
           paid: c.paid,
@@ -278,6 +319,15 @@ export default function FeeReports() {
         };
       });
   } else {
+    // ALL pending monthly fees of each student (not only the ones inside the date range)
+    const pendMap = new Map<string, string[]>();
+    fees.forEach((r) => {
+      if (!/monthly|tuition/i.test(String(r.fee_type ?? "")) || isPaid(r) || pendingOf(r) <= 0) return;
+      const ym = String(r.period || r.due_date || "").slice(0, 7);
+      if (!/^\d{4}-\d{2}$/.test(ym)) return;
+      const k = studentKey(r);
+      pendMap.set(k, [...(pendMap.get(k) || []), ym]);
+    });
     // One row per student: all fee records of the same student are added together
     const map = new Map<string, { first: any; total: number; paid: number; pending: number; recs: any[] }>();
     rows.forEach((r) => {
@@ -297,8 +347,9 @@ export default function FeeReports() {
           key: k,
           label: String(c.first.student_name || "-"),
           cls: g ? `${g}${sec ? " - " + sec : ""}` : "-",
-          campus: findCampus(c.first) || "-",
-          months: pendingMonthNames(c.recs),
+          father: String(findStudent(c.first)?.father_name ?? findStudent(c.first)?.father ?? "").trim() || "-",
+          contact: contactOf(findStudent(c.first)) || "-",
+          months: pendingMonthsText(pendMap.get(k) || []),
           total: c.total,
           paid: c.paid,
           pending: c.pending,
@@ -309,7 +360,7 @@ export default function FeeReports() {
   }
 
   // the column headings (labelHead and classHead are final only after the report type was handled above)
-  const heads = ["#", labelHead, classHead, ...(showCampus ? ["Campus", "Pending Months"] : []), ...(showAmounts ? ["Total Fee", "Paid Amount", "Pending Amount"] : []), "Status"];
+  const heads = ["#", labelHead, classHead, ...(showCampus ? ["Father Name", "Contact No", "Pending Months"] : []), ...(showAmounts ? ["Total Fee", "Paid Amount", "Pending Amount"] : []), "Status"];
 
   const totalPages = Math.max(1, Math.ceil(lines.length / PAGE_SIZE));
   const currentPage = Math.min(page, totalPages);
@@ -320,7 +371,7 @@ export default function FeeReports() {
     if (lines.length === 0) return alert("There is nothing to download.");
     const q = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
     const body = lines.map((l, i) =>
-      [i + 1, l.label, l.cls, ...(showCampus ? [l.campus, l.months] : []), ...(showAmounts ? [l.total, l.paid, l.pending] : []), l.status].map(q).join(",")
+      [i + 1, l.label, l.cls, ...(showCampus ? [l.father, l.contact, l.months] : []), ...(showAmounts ? [l.total, l.paid, l.pending] : []), l.status].map(q).join(",")
     );
     const blob = new Blob([[heads.map(q).join(","), ...body].join("\n")], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
@@ -349,7 +400,7 @@ export default function FeeReports() {
       <div class="s">${showAmounts ? `<div>Total Collected<b>${money(cur.collected)}</b></div><div>Total Pending<b>${money(cur.pending)}</b></div>` : ""}
       <div>Total Students<b>${cur.students}</b></div><div>Installments<b>${cur.installments} (Paid ${cur.paid}, Pending ${cur.installments - cur.paid})</b></div></div>
       <table><tr>${heads.map((h) => `<th>${esc(h)}</th>`).join("")}</tr>
-      ${lines.map((l, i) => `<tr><td>${i + 1}</td><td>${esc(l.label)}</td><td>${esc(l.cls)}</td>${showCampus ? `<td>${esc(l.campus)}</td><td>${esc(l.months)}</td>` : ""}${showAmounts ? `<td>${money(l.total)}</td><td>${money(l.paid)}</td><td>${money(l.pending)}</td>` : ""}<td>${l.status}</td></tr>`).join("")}
+      ${lines.map((l, i) => `<tr><td>${i + 1}</td><td>${esc(l.label)}</td><td>${esc(l.cls)}</td>${showCampus ? `<td>${esc(l.father)}</td><td>${esc(l.contact)}</td><td>${esc(l.months)}</td>` : ""}${showAmounts ? `<td>${money(l.total)}</td><td>${money(l.paid)}</td><td>${money(l.pending)}</td>` : ""}<td>${l.status}</td></tr>`).join("")}
       </table></body></html>`);
     w.document.close();
     w.focus();
@@ -545,7 +596,8 @@ export default function FeeReports() {
                 <td className="px-3 py-2.5 text-navy">{(currentPage - 1) * PAGE_SIZE + i + 1}</td>
                 <td className="px-3 py-2.5 text-navy">{l.label}</td>
                 <td className="px-3 py-2.5 text-navy">{l.cls}</td>
-                {showCampus && <td className="px-3 py-2.5 text-navy">{l.campus}</td>}
+                {showCampus && <td className="px-3 py-2.5 text-navy">{l.father}</td>}
+                {showCampus && <td className="px-3 py-2.5 text-navy">{l.contact}</td>}
                 {showCampus && <td className="px-3 py-2.5 text-navy">{l.months}</td>}
                 {showAmounts && <td className="px-3 py-2.5 text-navy">{money(l.total)}</td>}
                 {showAmounts && <td className="px-3 py-2.5 text-navy">{money(l.paid)}</td>}

@@ -1,6 +1,6 @@
 import type { Profile } from "@/components/profileContext";
 
-// The admin works for all campuses, so there is no single campus where the fee was taken.
+// Fallback only: the admin now chooses the campus where the fee is received (see "collectedCampus" below).
 export const ADMIN_COLLECTED_AT = "Admin Office";
 
 interface CollectionInput {
@@ -12,6 +12,8 @@ interface CollectionInput {
   method: string;
   paidDate: string;
   transactionId?: string;
+  // the campus where the admin is receiving the fee (chosen on the Collect Fee screen). Ignored for campus users.
+  collectedCampus?: string;
 }
 
 const textOrNull = (v: unknown) => {
@@ -29,7 +31,9 @@ export function transactionIdError(method: string, transactionId: string): strin
 
 // The row saved in "fee_collections" when a fee is collected.
 // student_campus = the campus the student belongs to.
-// collected_campus = the campus of the logged-in user who took the fee.
+// collected_campus = the campus where the fee was received:
+//   a campus user: the campus of the logged-in user.
+//   the admin: the campus the admin chose on the Collect Fee screen ("Admin Office" only if none was chosen).
 export function buildCollectionRecord(i: CollectionInput) {
   const isAdmin = i.profile.role === "admin";
   // only a JazzCash or EasyPaisa payment keeps a transaction id; without one the key is left out
@@ -40,7 +44,7 @@ export function buildCollectionRecord(i: CollectionInput) {
     student_name: textOrNull(i.student.name),
     grade: textOrNull(i.student.grade),
     student_campus: textOrNull(i.student.campus),
-    collected_campus: isAdmin ? ADMIN_COLLECTED_AT : i.profile.campus,
+    collected_campus: isAdmin ? textOrNull(i.collectedCampus) || ADMIN_COLLECTED_AT : i.profile.campus,
     collected_by_id: i.profile.id,
     collected_by_name: i.profile.fullName || (isAdmin ? "Admin" : "Staff"),
     fee_heads: i.heads.map((h) => h.name).join(", "),
