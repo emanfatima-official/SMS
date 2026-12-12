@@ -101,6 +101,10 @@ const catStyle: Record<FeeCategory, string> = {
 // students who left the school are not counted
 const isLeft = (s: any) => /inactive|left|struck|withdrawn|passed out/i.test(String(s?.status ?? ""));
 const gradeKey = (g: unknown) => normGrade(String(g ?? "")) || String(g ?? "").trim();
+// ready-made heads of the dropdown (the school can also type any other text). Put your heads here, for example: "Orphan", "Staff Child", "Sibling"
+const DISCOUNT_HEADS: string[] = ["Siblings Discount", "Teachers Son/Daughter", "Staff/Workers", "Orphans/Divorced/Widows", "Teachers/Punjab Police Son", "Relatives/Friends", "Special Discount"];
+const FREE_HEADS: string[] = [];
+type RemarkField = "discount_category" | "free_category";
 
 function statusPill(s: string) {
   if (s === "Paid") return "bg-emerald-100 text-emerald-700";
@@ -214,6 +218,11 @@ export default function StudentFeeStatus() {
   }, [students, structure, fCampus, fClass, fSection]);
   const catCount = (c: FeeCategory) => catRows.filter((x) => x.category === c).length;
   const catList = catRows.filter((x) => x.category === cat);
+  // dropdown heads: the ready-made heads + every text already saved for a student
+  const headsOf = (field: RemarkField, base: string[]) =>
+    Array.from(new Set([...base, ...students.map((x) => String(x[field] ?? "").trim()).filter(Boolean)]));
+  const discountHeads = useMemo(() => headsOf("discount_category", DISCOUNT_HEADS), [students]); // eslint-disable-line react-hooks/exhaustive-deps
+  const freeHeads = useMemo(() => headsOf("free_category", FREE_HEADS), [students]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ---------- fees received by month ----------
   const ymOk = (v: string) => /^\d{4}-\d{2}$/.test(v);
@@ -302,35 +311,44 @@ export default function StudentFeeStatus() {
     URL.revokeObjectURL(url);
   }
 
-  async function saveDiscountCategory(s: any) {
+  // save the remark (discount category / free category) of one student
+  async function saveRemark(s: any, field: RemarkField) {
     const id = String(s.id);
-    const value = (dcDraft[id] ?? String(s.discount_category ?? "")).trim();
-    setDcState((p) => ({ ...p, [id]: "saving" }));
+    const k = field + ":" + id;
+    const value = (dcDraft[k] ?? String(s[field] ?? "")).trim();
+    setDcState((p) => ({ ...p, [k]: "saving" }));
     setDcError("");
-    const { error } = await supabase.from("students").update({ discount_category: value || null }).eq("id", s.id);
+    const { error } = await supabase.from("students").update({ [field]: value || null }).eq("id", s.id);
     if (error) {
-      setDcState((p) => ({ ...p, [id]: "error" }));
+      setDcState((p) => ({ ...p, [k]: "error" }));
       setDcError(
-        /discount_category/i.test(error.message)
-          ? "The students table has no 'discount_category' column yet. Add it in Supabase (SQL Editor): ALTER TABLE public.students ADD COLUMN IF NOT EXISTS discount_category text;"
-          : "Could not save the discount category: " + error.message
+        error.message.includes(field)
+          ? `The students table has no '${field}' column yet. Add it in Supabase (SQL Editor): ALTER TABLE public.students ADD COLUMN IF NOT EXISTS ${field} text;`
+          : "Could not save: " + error.message
       );
       return;
     }
-    setStudents((prev) => prev.map((x) => (String(x.id) === id ? { ...x, discount_category: value || null } : x)));
+    setStudents((prev) => prev.map((x) => (String(x.id) === id ? { ...x, [field]: value || null } : x)));
     setDcDraft((p) => {
       const n = { ...p };
-      delete n[id];
+      delete n[k];
       return n;
     });
-    setDcState((p) => ({ ...p, [id]: "saved" }));
+    setDcState((p) => ({ ...p, [k]: "saved" }));
   }
 
   function downloadCategoryList() {
     if (catList.length === 0) return alert("There is nothing to download.");
     const q = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
-    const head = ["S.No", "Student Name", "Father Name", "Class", "Section", "Campus", "Category", "Student Fee", "Fee Structure", "Discount", "Discount Category"];
-    const body = catList.map((x, i) => [i + 1, nameOf(x.s), fatherOf(x.s), normGrade(x.s.grade), x.s.section || "", x.s.campus || "", x.category, x.fee, x.base, x.category === "Discounted" ? x.base - x.fee : 0, x.category === "Discounted" ? String(x.s.discount_category ?? "") : ""]);
+    const isFree = cat === "Free";
+    const head = isFree
+      ? ["S.No", "Student Name", "Father Name", "Class", "Section", "Campus", "Category", "Free Category"]
+      : ["S.No", "Student Name", "Father Name", "Class", "Section", "Campus", "Category", "Student Fee", "Fee Structure", "Discount", "Discount Category"];
+    const body = catList.map((x, i) =>
+      isFree
+        ? [i + 1, nameOf(x.s), fatherOf(x.s), normGrade(x.s.grade), x.s.section || "", x.s.campus || "", x.category, String(x.s.free_category ?? "")]
+        : [i + 1, nameOf(x.s), fatherOf(x.s), normGrade(x.s.grade), x.s.section || "", x.s.campus || "", x.category, x.fee, x.base, x.category === "Discounted" ? x.base - x.fee : 0, x.category === "Discounted" ? String(x.s.discount_category ?? "") : ""]
+    );
     const csv = "\ufeff" + [head, ...body].map((r) => r.map(q).join(",")).join("\r\n");
     const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8;" }));
     const a = document.createElement("a");
@@ -358,7 +376,15 @@ export default function StudentFeeStatus() {
     load();
   }, []);
 
-  const sectionOptions = Array.from(new Set(students.map((s) => String(s.section ?? "").trim()).filter(Boolean))).sort();
+  // the sections of the chosen campus and class (all the sections while nothing is chosen)
+  const sectionOptions = Array.from(
+    new Set(
+      students
+        .filter((s) => (!fCampus || sameText(s.campus, fCampus)) && (!fClass || normGrade(s.grade) === fClass))
+        .map((s) => String(s.section ?? "").trim())
+        .filter(Boolean)
+    )
+  ).sort();
 
   function runSearch() {
     const q = term.trim().toLowerCase();
@@ -585,6 +611,50 @@ const body: (string | number)[][] = list.map(({ st }, i) => [
 
   const show = (t: string) => (loading ? "-" : t);
 
+  // the remark box of one student: choose a head from the dropdown or type any text, then Save
+  const remarkCell = (st: any, field: RemarkField, listId: string) => {
+    const id = String(st.id);
+    const k = field + ":" + id;
+    const savedValue = String(st[field] ?? "");
+    const value = dcDraft[k] ?? savedValue;
+    const changed = value.trim() !== savedValue.trim();
+    const state = dcState[k];
+    return (
+      <td className="px-2 py-1">
+        <div className="flex items-center gap-1">
+          <input
+            list={listId}
+            className="w-52 rounded-md border border-slate-300 bg-white px-2 py-1 text-xs text-navy outline-none focus:border-brand"
+            placeholder="Choose or type..."
+            value={value}
+            onChange={(e) => {
+              setDcDraft((p) => ({ ...p, [k]: e.target.value }));
+              setDcState((p) => ({ ...p, [k]: undefined as any }));
+            }}
+            onKeyDown={(e) => e.key === "Enter" && changed && state !== "saving" && saveRemark(st, field)}
+          />
+          <button
+            type="button"
+            onClick={() => saveRemark(st, field)}
+            disabled={!changed || state === "saving"}
+            className="rounded-md bg-brand px-2.5 py-1 text-[0.7rem] font-medium text-white hover:opacity-90 disabled:opacity-40"
+          >
+            {state === "saving" ? "Saving..." : "Save"}
+          </button>
+          {!changed && state === "saved" && <CheckCircle2 className="size-4 text-emerald-500" />}
+          {state === "error" && <XCircle className="size-4 text-red-500" />}
+        </div>
+      </td>
+    );
+  };
+  // the saved remarks, written next to the student name wherever the student is shown
+  const remarkBadges = (st: any) => (
+    <>
+      {String(st?.free_category ?? "").trim() && <span className="ml-2 rounded-md bg-violet-100 px-2 py-0.5 text-[0.65rem] font-normal text-violet-700">Free: {String(st.free_category)}</span>}
+      {String(st?.discount_category ?? "").trim() && <span className="ml-2 rounded-md bg-amber-100 px-2 py-0.5 text-[0.65rem] font-normal text-amber-700">Discount: {String(st.discount_category)}</span>}
+    </>
+  );
+
   return (
     <main className="flex flex-col gap-3 p-5">
       {/* Title row */}
@@ -655,7 +725,7 @@ const body: (string | number)[][] = list.map(({ st }, i) => [
             <Building2 className="size-5 text-brand" />
             <div className="w-full">
               <span className="block text-[0.6rem] text-muted">Select Campus</span>
-              <select className="w-full bg-transparent text-xs outline-none" value={fCampus} onChange={(e) => setFCampus(e.target.value)}>
+              <select className="w-full bg-transparent text-xs outline-none" value={fCampus} onChange={(e) => { setFCampus(e.target.value); setFSection(""); }}>
                 <option value="">All Campuses</option>
                 {campusList.map((c) => <option key={c.name} value={c.name}>{c.name}</option>)}
               </select>
@@ -665,7 +735,7 @@ const body: (string | number)[][] = list.map(({ st }, i) => [
             <GraduationCap className="size-5 text-brand" />
             <div className="w-full">
               <span className="block text-[0.6rem] text-muted">Class</span>
-              <select className="w-full bg-transparent text-xs outline-none" value={fClass} onChange={(e) => setFClass(e.target.value)}>
+              <select className="w-full bg-transparent text-xs outline-none" value={fClass} onChange={(e) => { setFClass(e.target.value); setFSection(""); }}>
                 <option value="">All Classes</option>
                 {GRADES.map((g) => <option key={g} value={g}>{g}</option>)}
               </select>
@@ -691,7 +761,7 @@ const body: (string | number)[][] = list.map(({ st }, i) => [
             {results.length === 0 && <div className="p-3 text-center text-xs text-muted">No students found. Try different options.</div>}
             {results.map((s) => (
               <button key={s.id} type="button" onClick={() => pick(s)} className="flex w-full items-center justify-between gap-3 border-b border-slate-100 px-3 py-2 text-left text-xs hover:bg-blue-50">
-                <span className="text-navy">{nameOf(s)}</span>
+                <span className="text-navy">{nameOf(s)}{remarkBadges(s)}</span>
                 <span className="text-muted">
                   {gradeNumber(s.grade) ? "Class " + gradeNumber(s.grade) : ""} {s.section ? "- " + s.section : ""} {rollOf(s) ? "| Roll " + rollOf(s) : ""} {s.campus ? "| " + s.campus : ""}
                 </span>
@@ -733,12 +803,14 @@ const body: (string | number)[][] = list.map(({ st }, i) => [
                 </button>
               ))}
             </div>
+            <datalist id="discount-heads">{discountHeads.map((h) => <option key={h} value={h} />)}</datalist>
+            <datalist id="free-heads">{freeHeads.map((h) => <option key={h} value={h} />)}</datalist>
             {dcError && <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-600">{dcError}</p>}
             <div className="max-h-96 overflow-auto rounded-lg border border-slate-200">
               <table className="w-full text-left text-xs">
                 <thead className="sticky top-0 bg-blue-50">
                   <tr>
-                    {["#", "Student Name", "Father Name", "Class", "Campus", "Student Fee", "Fee Structure", ...(cat === "Discounted" ? ["Discount", "Discount Category"] : [])].map((h) => (
+                    {["#", "Student Name", "Father Name", "Class", "Campus", ...(cat === "Free" ? ["Free Category"] : ["Student Fee", "Fee Structure"]), ...(cat === "Discounted" ? ["Discount", "Discount Category"] : [])].map((h) => (
                       <th key={h} className="whitespace-nowrap px-2 py-2 font-normal text-brand">{h}</th>
                     ))}
                   </tr>
@@ -754,43 +826,11 @@ const body: (string | number)[][] = list.map(({ st }, i) => [
                       <td className="px-2 py-1.5 text-brand">{fatherOf(x.s) || "-"}</td>
                       <td className="whitespace-nowrap px-2 py-1.5 text-brand">{normGrade(x.s.grade) || "-"}{x.s.section ? " - " + x.s.section : ""}</td>
                       <td className="px-2 py-1.5 text-brand">{campusLabel(x.s.campus)}</td>
-                      <td className="px-2 py-1.5 text-navy">{x.category === "Free" ? "Free" : x.fee > 0 ? money(x.fee) : "-"}</td>
-                      <td className="px-2 py-1.5 text-brand">{x.base > 0 ? money(x.base) : "-"}</td>
+                      {cat !== "Free" && <td className="px-2 py-1.5 text-navy">{x.fee > 0 ? money(x.fee) : "-"}</td>}
+                      {cat !== "Free" && <td className="px-2 py-1.5 text-brand">{x.base > 0 ? money(x.base) : "-"}</td>}
                       {cat === "Discounted" && <td className="px-2 py-1.5 font-medium text-amber-700">{money(x.base - x.fee)}</td>}
-                      {cat === "Discounted" &&
-                        (() => {
-                          const id = String(x.s.id);
-                          const savedValue = String(x.s.discount_category ?? "");
-                          const value = dcDraft[id] ?? savedValue;
-                          const changed = value.trim() !== savedValue.trim();
-                          const st = dcState[id];
-                          return (
-                            <td className="px-2 py-1">
-                              <div className="flex items-center gap-1">
-                                <input
-                                  className="w-44 rounded-md border border-slate-300 bg-white px-2 py-1 text-xs text-navy outline-none focus:border-brand"
-                                  placeholder="Type category..."
-                                  value={value}
-                                  onChange={(e) => {
-                                    setDcDraft((p) => ({ ...p, [id]: e.target.value }));
-                                    setDcState((p) => ({ ...p, [id]: undefined as any }));
-                                  }}
-                                  onKeyDown={(e) => e.key === "Enter" && changed && st !== "saving" && saveDiscountCategory(x.s)}
-                                />
-                                <button
-                                  type="button"
-                                  onClick={() => saveDiscountCategory(x.s)}
-                                  disabled={!changed || st === "saving"}
-                                  className="rounded-md bg-brand px-2.5 py-1 text-[0.7rem] font-medium text-white hover:opacity-90 disabled:opacity-40"
-                                >
-                                  {st === "saving" ? "Saving..." : "Save"}
-                                </button>
-                                {!changed && st === "saved" && <CheckCircle2 className="size-4 text-emerald-500" />}
-                                {st === "error" && <XCircle className="size-4 text-red-500" />}
-                              </div>
-                            </td>
-                          );
-                        })()}
+                      {cat === "Discounted" && remarkCell(x.s, "discount_category", "discount-heads")}
+                      {cat === "Free" && remarkCell(x.s, "free_category", "free-heads")}
                     </tr>
                   ))}
                 </tbody>
@@ -1010,7 +1050,7 @@ const body: (string | number)[][] = list.map(({ st }, i) => [
                 <User className="size-10" />
               </div>
               <div className="text-sm text-brand">
-                <b className="block text-2xl font-bold text-brand">{nameOf(student)}</b>
+                <b className="block text-2xl font-bold text-brand">{nameOf(student)}{remarkBadges(student)}</b>
                 <span>Class {gradeNumber(student.grade) || "-"}  -  Section {student.section || "-"}  |  Roll No: {rollOf(student) || "-"}</span>
                 <span className="block">
                   Student ID: {String(student.id).slice(0, 8)}   &nbsp; Father Name: {fatherOf(student) || "-"}

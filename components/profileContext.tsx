@@ -153,7 +153,11 @@ export function useProfile() {
     return perms[key] ?? perms[key.split(".")[0]] ?? DEFAULT_PERMISSION;
   }
 
-  const ownsCampus = (c: unknown) => isAdmin || (!!profile?.campus && sameText(c, profile.campus));
+  // a user whose campus is "All Campuses" (or empty) is not tied to one campus, like the administrator
+  const ownCampus = String(profile?.campus ?? "").trim();
+  const allCampuses = isAdmin || !ownCampus || /^all\b/i.test(ownCampus);
+
+  const ownsCampus = (c: unknown) => allCampuses || sameText(c, ownCampus);
 
   function can(key: string, need: "view" | "edit" = "view"): boolean {
     if (moduleOff(key)) return false;
@@ -168,7 +172,7 @@ export function useProfile() {
   return {
     profile,
     isAdmin,
-    campus: isAdmin ? "" : profile?.campus ?? "",
+    campus: allCampuses ? "" : ownCampus,
     ownsCampus,
     can,
     moduleOff,
