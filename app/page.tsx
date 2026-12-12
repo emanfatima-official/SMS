@@ -336,7 +336,7 @@ export default function Dashboard() {
 
   useEffect(() => {
     // wait until we know who is logged in
-    if (!isAdmin && !myCampus) return;
+    if (!profile) return;
     async function load() {
       setLoading(true);
       const from = new Date();
@@ -367,7 +367,7 @@ export default function Dashboard() {
       setLoading(false);
     }
     load();
-  }, [isAdmin, myCampus]);
+  }, [profile?.id, isAdmin, myCampus]);
 
   const inCampus = (r: any) => !campus || ck(r.campus) === ck(campus);
   const show = (n: number) => (loading ? "-" : n.toLocaleString());
