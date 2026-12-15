@@ -3,7 +3,7 @@
 
 import { useState, useEffect } from "react";
 import Link from "next/link";
-import { Search, Building2, GraduationCap, ArrowLeft, Printer, CheckCircle2, Pencil } from "lucide-react";
+import { Search, Building2, GraduationCap, ArrowLeft, Printer, CheckCircle2, Pencil, Users } from "lucide-react";
 import { campuses } from "@/components/campusData";
 import { supabase } from "@/components/supabaseClient";
 import { GRADES, normGrade } from "@/components/gradeData";
@@ -13,6 +13,7 @@ import { useProfile } from "@/components/profileContext";
 import { buildCollectionRecord, needsTransactionId, transactionIdError } from "@/components/feeCollection";
 import { splitPayment, statusAfter } from "@/components/feePayment";
 import ChallanSheet, { ChallanData } from "@/components/ChallanSheet";
+import { payModeLabel } from "@/components/FeeVoucher";
 import { reserveChallanNumbers } from "@/components/challanNumbers";
 
 const campusList = campuses.filter((c) => !/^\s*all\b/i.test(c.name));
@@ -22,7 +23,7 @@ const input = "rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs o
 const METHODS = ["Cash", "Bank Transfer", "EasyPaisa", "JazzCash", "Other"];
 // NOTE: the "remarks" column must exist in the student_fees table, and "is_free" in the students table
 const FEE_COLS = "id,student_id,student_name,grade,roll_no,campus,fee_type,period,amount,paid_amount,status,method,due_date,paid_date,receipt_no,remarks,created_at";
-const STUDENT_COLS = "id,name,father_name,father,grade,section,roll_no,roll_number,campus,class_name,status,registration_number,is_free";
+const STUDENT_COLS = "id,name,father_name,father,grade,section,roll_no,roll_number,campus,class_name,status,registration_number,is_free,family_code";
 const SHOW_LIMIT = 100;
 
 function sameText(a: unknown, b: unknown) {
@@ -221,6 +222,345 @@ interface Draft {
   voucherNo: string; // "" until the user presses Print Challan for the first time
 }
 
+// ======================= Family fee collection =======================
+// Collect the monthly fee of brothers and sisters together: enter the family code, tick the children and months,
+// print one slip per child, and after printing all the payments are saved (nothing is saved before the print).
+function FamilyCollect({ students, seeAll, recvCampus, chooseRecvCampus }: { students: any[]; seeAll: boolean; recvCampus: string; chooseRecvCampus: (v: string) => void }) {
+  const { profile, canEditCampus } = useProfile();
+  const [open, setOpen] = useState(false);
+  const [code, setCode] = useState("");
+  const [openCode, setOpenCode] = useState("");
+  const [feesBy, setFeesBy] = useState<Record<string, any[]>>({});
+  const [offKids, setOffKids] = useState<string[]>([]); // children that are unticked
+  const [offFees, setOffFees] = useState<string[]>([]); // fee rows that are unticked
+  const [method, setMethod] = useState("Cash");
+  const [txnId, setTxnId] = useState("");
+  const [payDate, setPayDate] = useState(toISO(new Date()));
+  const [busy, setBusy] = useState("");
+  const [msg, setMsg] = useState("");
+  const [err, setErr] = useState("");
+  // the slips waiting to be printed, and the payments that go with them
+  const [slips, setSlips] = useState<ChallanData[] | null>(null);
+  const [plan, setPlan] = useState<{ student: any; rows: any[]; total: number }[]>([]);
+  const [vnos, setVnos] = useState<string[]>([]);
+  const [printed, setPrinted] = useState(false);
+  const [askSave, setAskSave] = useState(false);
+
+  const members = openCode ? students.filter((s) => sameText(s.family_code, openCode)).sort((a, b) => nameOf(a).localeCompare(nameOf(b))) : [];
+  const pendingOfKid = (s: any) =>
+    (feesBy[String(s.id)] || []).filter((r) => isMonthly(r) && pendingOf(r) > 0).sort((a, b) => (monthKey(a) < monthKey(b) ? -1 : 1));
+  const chosenRows = (s: any) => pendingOfKid(s).filter((r) => !offFees.includes(String(r.id)));
+  const kidTotal = (s: any) => chosenRows(s).reduce((t, r) => t + pendingOf(r), 0);
+  const readyKids = members.filter((s) => !offKids.includes(String(s.id)) && !s.is_free && chosenRows(s).length > 0);
+  const grandTotal = readyKids.reduce((t, s) => t + kidTotal(s), 0);
+
+  // after the print window closes, ask if the slips were really printed
+  useEffect(() => {
+    if (!printed || !slips) return;
+    const onAfter = () => setAskSave(true);
+    window.addEventListener("afterprint", onAfter);
+    return () => window.removeEventListener("afterprint", onAfter);
+  }, [printed, slips]);
+
+  async function loadKidFees(list: any[]) {
+    const ids = list.map((s) => String(s.id));
+    if (ids.length === 0) return;
+    const { data, error } = await supabase.from("student_fees").select(FEE_COLS).in("student_id", ids);
+    if (error) return setErr(error.message);
+    const m: Record<string, any[]> = {};
+    ids.forEach((i) => (m[i] = []));
+    (data || []).forEach((r: any) => m[String(r.student_id)]?.push(r));
+    setFeesBy(m);
+  }
+
+  async function find() {
+    setErr("");
+    setMsg("");
+    setSlips(null);
+    setPrinted(false);
+    setAskSave(false);
+    const c = code.trim().toUpperCase();
+    if (!c) return setErr("Please enter a family code.");
+    const list = students.filter((s) => sameText(s.family_code, c));
+    setOpenCode(c);
+    setOffKids([]);
+    setOffFees([]);
+    if (list.length === 0) {
+      setFeesBy({});
+      return setErr(`No student has the family code ${c}.`);
+    }
+    setBusy("Loading the fees of the children...");
+    await loadKidFees(list);
+    setBusy("");
+  }
+
+  // step 1: check everything, then show one slip per child (nothing is saved)
+  function preview() {
+    setErr("");
+    setMsg("");
+    if (seeAll && !recvCampus) return setErr("Please choose the campus where you are receiving this fee (Received At).");
+    const txnErr = transactionIdError(method, txnId);
+    if (txnErr) return setErr(txnErr);
+    if (!payDate || payDate > toISO(new Date())) return setErr("Please choose a valid payment date (it cannot be in the future).");
+    if (readyKids.length === 0) return setErr("Tick at least one child that has a pending month.");
+    const blocked = readyKids.filter((s) => !canEditCampus("fees.collect", s.campus));
+    if (blocked.length > 0) return setErr("You do not have permission to collect the fee of: " + blocked.map(nameOf).join(", "));
+    const p = readyKids.map((s) => {
+      const rows = chosenRows(s);
+      return { student: s, rows, total: rows.reduce((t, r) => t + pendingOf(r), 0) };
+    });
+    setPlan(p);
+    setVnos([]);
+    setPrinted(false);
+    setAskSave(false);
+    setSlips(
+      p.map((x) => ({
+        no: "On print",
+        studentName: nameOf(x.student),
+        registrationNo: String(x.student.registration_number ?? ""),
+        rollNo: "",
+        className: normGrade(x.student.grade),
+        section: String(x.student.section ?? ""),
+        fatherName: fatherOf(x.student),
+        campusLabel: String(x.student.campus ?? ""),
+        dueDate: String(x.rows[0].due_date || payDate).slice(0, 10),
+        heads: challanHeads(x.rows.map((r) => ({ row: r, amount: pendingOf(r) }))),
+        total: x.total,
+        special: null,
+        paidDate: payDate,
+        receivedAt: seeAll ? recvCampus : String(x.student.campus ?? ""),
+        payMode: payModeLabel(method),
+      }))
+    );
+  }
+
+  // step 2: take the slip numbers once, then print
+  async function printNow() {
+    if (!slips) return;
+    setErr("");
+    let nos = vnos;
+    if (nos.length !== slips.length) {
+      try {
+        nos = await reserveChallanNumbers(slips.length);
+      } catch (e) {
+        return setErr("Could not create the voucher numbers: " + (e instanceof Error ? e.message : String(e)));
+      }
+      setVnos(nos);
+      setSlips((prev) => (prev ? prev.map((s, i) => ({ ...s, no: nos[i] })) : prev));
+    }
+    setPrinted(true);
+    setTimeout(() => window.print(), 400);
+  }
+
+  // step 3: the slips are printed, so now the payments are saved (one receipt per child)
+  async function savePayments() {
+    setAskSave(false);
+    setBusy("Saving the payments...");
+    setErr("");
+    const failed: string[] = [];
+    let savedTotal = 0;
+    for (let i = 0; i < plan.length; i++) {
+      const { student: s, rows, total } = plan[i];
+      const no = "FT-" + (Date.now() + i).toString().slice(-7);
+      const { data: res, error: rpcErr } = await supabase.rpc("collect_student_fees_split", {
+        p_fee_ids: rows.map((r) => String(r.id)),
+        p_pays: rows.map((r) => pendingOf(r)),
+        p_statuses: rows.map(() => "Paid"),
+        p_method: method,
+        p_receipt_no: no,
+        p_paid_date: payDate,
+        p_description: `Monthly Fee Received - ${nameOf(s)} (${s.grade || "-"}) - family ${openCode}`,
+      });
+      const saved = Number((res as any)?.saved ?? 0);
+      if (rpcErr || saved < rows.length) {
+        failed.push(nameOf(s) + (rpcErr ? ` (${rpcErr.message})` : ""));
+        continue;
+      }
+      savedTotal += total;
+      if (profile) {
+        const { error: colErr } = await supabase.from("fee_collections").insert(
+          buildCollectionRecord({
+            receiptNo: no,
+            student: s,
+            profile,
+            heads: rows.map((r) => ({ name: feeLabel(r), amount: pendingOf(r) })),
+            total,
+            method,
+            paidDate: payDate,
+            transactionId: txnId,
+            collectedCampus: seeAll ? recvCampus : undefined,
+          })
+        );
+        if (colErr) failed.push(nameOf(s) + " (collection record: " + colErr.message + ")");
+      }
+    }
+    await loadKidFees(members);
+    setBusy("");
+    setSlips(null);
+    setPrinted(false);
+    setPlan([]);
+    setOffFees([]);
+    setTxnId("");
+    if (failed.length > 0) setErr("Some payments could not be saved: " + failed.join("; ") + ". Open each of these students and check the fees.");
+    setMsg(`Saved ${money(savedTotal)} for the family ${openCode}.`);
+  }
+
+  return (
+    <section className={card}>
+      <style>{`
+        @media print {
+          #family-sheet, #family-sheet * { visibility: visible !important; }
+          #family-sheet { position: absolute; left: 0; top: 0; width: 100%; }
+          .fam-slip { break-after: page; page-break-after: always; }
+          .fam-slip:last-child { break-after: auto; page-break-after: auto; }
+          .fam-slip #challan-print { position: static !important; }
+        }
+      `}</style>
+      <button type="button" onClick={() => setOpen((v) => !v)} className="flex w-full items-center justify-between text-left">
+        <span className="flex items-center gap-2 text-base font-semibold text-navy">
+          <Users className="size-5 text-brand" /> Family Fee Collection (Brothers &amp; Sisters)
+        </span>
+        <span className="text-xs text-brand">{open ? "Hide" : "Show"}</span>
+      </button>
+
+      {open && (
+        <div className="mt-3 flex flex-col gap-3">
+          <p className="text-xs text-slate-700">
+            Enter the family code (like F211). All the children of the family appear, even from different campuses. Tick the children and months, then print one slip per child. The payments are saved after the print.
+          </p>
+          <div className="flex flex-wrap items-end gap-3">
+            <label className="flex flex-col gap-1 text-xs text-navy">Family Code
+              <input className={input + " w-44 py-2 uppercase"} value={code} placeholder="e.g. F211" onChange={(e) => setCode(e.target.value)} onKeyDown={(e) => e.key === "Enter" && find()} />
+            </label>
+            <button type="button" onClick={find} disabled={!!busy || !!slips} className="flex items-center gap-2 rounded-lg bg-brand px-5 py-2 text-xs font-medium text-white disabled:opacity-50">
+              <Search className="size-4" /> Find Family
+            </button>
+          </div>
+
+          {busy && <p className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">{busy}</p>}
+          {err && <p className="rounded-lg bg-red-50 px-3 py-2 text-xs text-red-700">{err}</p>}
+          {msg && <p className="rounded-lg bg-emerald-50 px-3 py-2 text-xs text-emerald-700">{msg}</p>}
+
+          {openCode && members.length > 0 && (
+            <>
+              <div className="flex flex-col gap-2">
+                {members.map((s) => {
+                  const id = String(s.id);
+                  const pend = pendingOfKid(s);
+                  return (
+                    <div key={id} className="flex items-start gap-3 rounded-lg border border-slate-200 p-3">
+                      <input
+                        type="checkbox"
+                        className="mt-1 size-4 shrink-0 accent-blue-600"
+                        disabled={!!slips || s.is_free || pend.length === 0}
+                        checked={!offKids.includes(id) && !s.is_free && pend.length > 0}
+                        onChange={() => setOffKids((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]))}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <b className="text-sm text-navy">{nameOf(s)}</b>
+                        <span className="ml-3 text-xs text-slate-700">Father: {fatherOf(s) || "-"}</span>
+                        <div className="text-xs text-slate-700">Reg {s.registration_number || "-"} | {[normGrade(s.grade), s.section].filter(Boolean).join(" - ") || "-"} | {campusText(s.campus) || "-"}</div>
+                        <div className="mt-1.5 flex flex-wrap gap-2">
+                          {s.is_free && <span className="text-xs text-emerald-700">Free student, has no fees</span>}
+                          {!s.is_free && pend.length === 0 && <span className="text-xs text-emerald-700">No pending monthly fee</span>}
+                          {pend.map((r) => (
+                            <label key={String(r.id)} className="flex cursor-pointer items-center gap-1.5 rounded-full border border-slate-300 px-2.5 py-0.5 text-xs text-navy">
+                              <input
+                                type="checkbox"
+                                className="size-3.5 accent-blue-600"
+                                disabled={!!slips}
+                                checked={!offFees.includes(String(r.id))}
+                                onChange={() => setOffFees((p) => (p.includes(String(r.id)) ? p.filter((x) => x !== String(r.id)) : [...p, String(r.id)]))}
+                              />
+                              {ymText(monthKey(r))} - {money(pendingOf(r))}
+                            </label>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="shrink-0 text-sm font-semibold text-navy">{offKids.includes(id) ? "-" : money(kidTotal(s))}</div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="flex flex-wrap items-end gap-3">
+                <label className="flex flex-col gap-1 text-xs text-navy">Payment Method
+                  <select className={input + " min-w-40 py-2"} disabled={!!slips} value={method} onChange={(e) => setMethod(e.target.value)}>
+                    {METHODS.map((m) => <option key={m}>{m}</option>)}
+                  </select>
+                </label>
+                <label className="flex flex-col gap-1 text-xs text-navy">Payment Date
+                  <input type="date" className={input + " min-w-40 py-2"} disabled={!!slips} value={payDate} max={toISO(new Date())} onChange={(e) => setPayDate(e.target.value)} />
+                </label>
+                {seeAll && (
+                  <label className="flex flex-col gap-1 text-xs text-navy">Received At (Campus)
+                    <select className={input + " min-w-40 py-2"} disabled={!!slips} value={recvCampus} onChange={(e) => chooseRecvCampus(e.target.value)}>
+                      <option value="">Choose campus...</option>
+                      {campusList.map((c) => <option key={c.name} value={c.name}>{c.name}</option>)}
+                    </select>
+                  </label>
+                )}
+                {needsTransactionId(method) && (
+                  <label className="flex flex-col gap-1 text-xs text-navy">Transaction ID
+                    <input className={input + " min-w-40 py-2"} disabled={!!slips} value={txnId} onChange={(e) => setTxnId(e.target.value)} placeholder={method + " transaction ID"} />
+                  </label>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-sky-50 px-4 py-3">
+                <div className="text-sm text-navy">
+                  <b>{readyKids.length}</b> {readyKids.length === 1 ? "child" : "children"} ready | Total <b>{money(grandTotal)}</b>
+                  <span className="block text-xs text-slate-700">One separate slip and receipt is made for each child.</span>
+                </div>
+                {!slips ? (
+                  <button type="button" onClick={preview} disabled={!!busy || readyKids.length === 0} className="flex items-center gap-2 rounded-lg bg-brand px-6 py-2.5 text-sm font-medium text-white disabled:opacity-50">
+                    <Printer className="size-5" /> Preview Slips ({readyKids.length})
+                  </button>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button type="button" onClick={printNow} disabled={!!busy} className="flex items-center gap-2 rounded-lg bg-brand px-6 py-2.5 text-sm font-medium text-white disabled:opacity-50">
+                      <Printer className="size-5" /> {printed ? "Print Again" : "Print Slips"}
+                    </button>
+                    <button type="button" onClick={() => { setSlips(null); setPrinted(false); setAskSave(false); }} disabled={!!busy} className="rounded-lg border border-slate-300 bg-white px-5 py-2.5 text-sm text-navy">
+                      Cancel
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {slips && !askSave && (
+                <p className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                  The payment is NOT saved yet. Press Print Slips. After printing you will be asked to confirm, and only then the fee of all the children is saved.
+                </p>
+              )}
+              {askSave && (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3">
+                  <span className="text-sm text-emerald-800">Were all the slips printed? Save the payment of {plan.length} {plan.length === 1 ? "child" : "children"} ({money(plan.reduce((t, x) => t + x.total, 0))})?</span>
+                  <span className="flex gap-2">
+                    <button type="button" onClick={savePayments} className="rounded-lg bg-emerald-600 px-5 py-2 text-sm font-medium text-white">Yes, save</button>
+                    <button type="button" onClick={() => setAskSave(false)} className="rounded-lg border border-slate-300 bg-white px-5 py-2 text-sm text-navy">No, print again</button>
+                  </span>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      )}
+
+      {/* the slips: shown as a preview, and printed one page per child */}
+      {slips && (
+        <div id="family-sheet" className="mt-4 flex flex-col gap-4">
+          {slips.map((d, i) => (
+            <div key={i} className="fam-slip">
+              <ChallanSheet data={d} copies={2} hideRoll />
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
 export default function CollectFee() {
   // who is logged in: every user can collect the fee of a student of ANY campus.
   // New fee records are created automatically only for the user's own campus (the admin: every campus).
@@ -395,7 +735,7 @@ export default function CollectFee() {
   const q = term.trim().toLowerCase();
   const filtered = students.filter(
     (s) =>
-      (!q || [nameOf(s), fatherOf(s), rollOf(s), String(s.registration_number ?? "")].some((v) => v.toLowerCase().includes(q))) &&
+      (!q || [nameOf(s), fatherOf(s), rollOf(s), String(s.registration_number ?? ""), String(s.family_code ?? "")].some((v) => v.toLowerCase().includes(q))) &&
       (!campusFilter || sameText(s.campus, campusFilter)) &&
       (!fClass || s.grade === fClass)
   );
@@ -675,6 +1015,9 @@ export default function CollectFee() {
       special: isSpecial(category) ? { category, concession: Number(st.concession) || SPECIAL_DISCOUNT } : null,
       balance: split.remaining > 0 ? split.remaining : undefined,
       paidDate: today,
+      // the campus where the fee is received and how it is paid (so no stamp is needed)
+      receivedAt: seeAll ? recvCampus : myCampus,
+      payMode: payModeLabel(method),
     });
     setBusy(false);
   }
@@ -866,6 +1209,9 @@ export default function CollectFee() {
         </Link>
       </section>
 
+      {/* collect the fee of brothers and sisters together, with the family code */}
+      <FamilyCollect students={students} seeAll={seeAll} recvCampus={recvCampus} chooseRecvCampus={chooseRecvCampus} />
+
       <section className="grid grid-cols-[380px_1fr] items-start gap-3">
         {/* Students list */}
         <div className={card}>
@@ -877,7 +1223,7 @@ export default function CollectFee() {
             <Search className="size-4 text-brand" />
             <input
               className="w-full bg-transparent text-xs outline-none"
-              placeholder="Search by name, father or registration no..."
+              placeholder="Search by name, father, registration no or family code (e.g. F211)..."
               value={term}
               onChange={(e) => setTerm(e.target.value)}
             />

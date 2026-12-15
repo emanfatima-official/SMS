@@ -33,6 +33,9 @@ export interface ChallanData {
   adjustment?: { original: number; payable: number; reasons: string[] };
   // only the New Application page sends this: printed at the bottom of the challan
   remarks?: string;
+  // only Collect Fee sends these two: the campus where the fee was received (replaces the stamp) and how it was paid
+  receivedAt?: string;
+  payMode?: string; // "Cash" or "Online Payment"
 }
 
 const COPIES = [
@@ -151,6 +154,8 @@ export default function ChallanSheet({ data, copies = 3, hideRoll = false }: { d
   infoRows.push(["Due Date", fmtDate(data.dueDate)]);
   // only Collect Fee sends the payment date
   if (data.paidDate) infoRows.push(["Payment Date", fmtDate(data.paidDate)]);
+  if (data.receivedAt) infoRows.push(["Received At", data.receivedAt.replace(/bader/gi, "Badar")]);
+  if (data.payMode) infoRows.push(["Payment Mode", data.payMode]);
 
   return (
     <>

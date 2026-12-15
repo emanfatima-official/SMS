@@ -103,7 +103,8 @@ const isLeft = (s: any) => /inactive|left|struck|withdrawn|passed out/i.test(Str
 const gradeKey = (g: unknown) => normGrade(String(g ?? "")) || String(g ?? "").trim();
 // ready-made heads of the dropdown (the school can also type any other text). Put your heads here, for example: "Orphan", "Staff Child", "Sibling"
 const DISCOUNT_HEADS: string[] = ["Siblings Discount", "Teachers Son/Daughter", "Staff/Workers", "Orphans/Divorced/Widows", "Teachers/Punjab Police Son", "Relatives/Friends", "Special Discount"];
-const FREE_HEADS: string[] = [];
+// the Free table shows the same heads as the Discounted table (the school can still type any other text)
+const FREE_HEADS: string[] = DISCOUNT_HEADS;
 type RemarkField = "discount_category" | "free_category";
 
 function statusPill(s: string) {
