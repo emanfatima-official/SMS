@@ -49,6 +49,15 @@ export interface VoucherData {
   special?: { category: string; concession: number } | null;
   adjustment?: { original: number; payable: number; reasons: string[] };
   remarks?: string;
+  issuedAt?: string; // the campus where this voucher was made / the fee was received (replaces the stamp)
+  payMode?: string; // how the fee was paid: "Cash" or "Online Payment" (use payModeLabel)
+}
+
+// every way of paying except cash is shown as "Online Payment" (JazzCash, EasyPaisa, bank ...)
+export function payModeLabel(method?: string): string {
+  const m = String(method ?? "").trim();
+  if (!m) return "";
+  return /^cash$/i.test(m) ? "Cash" : "Online Payment";
 }
 
 const DEFAULT_LABELS = ["Bank Copy", "Student Copy", "School Copy", "Office Copy"];
@@ -67,8 +76,8 @@ const HEADER_BG = "#dce8f8"; // light blue header
 const SOFT_BG = "#eef3fa"; // label cells and the total
 const OUTER_BORDER = "#9db4d6";
 const LINE = "1px solid #c3d1e6";
-const labelStyle: CSSProperties = { border: LINE, background: SOFT_BG, color: TEXT, padding: `${CELL_PAD_Y}px 7px`, fontSize: 10.5, fontWeight: 600, textAlign: "left", lineHeight: 1.15 };
-const valueStyle: CSSProperties = { border: LINE, background: "#fff", color: TEXT, padding: `${CELL_PAD_Y}px 8px`, fontSize: 12, fontWeight: 500, textAlign: "center", lineHeight: 1.2 };
+const labelStyle: CSSProperties = { border: LINE, background: SOFT_BG, color: TEXT, padding: `${CELL_PAD_Y}px 7px`, fontSize: 11.5, fontWeight: 600, textAlign: "left", lineHeight: 1.15 };
+const valueStyle: CSSProperties = { border: LINE, background: "#fff", color: TEXT, padding: `${CELL_PAD_Y}px 8px`, fontSize: 13.5, fontWeight: 500, textAlign: "center", lineHeight: 1.2 };
 const fullRow: CSSProperties = { border: LINE, background: "#fff", padding: "3px 8px", textAlign: "center", lineHeight: 1.2 };
 
 const num = (n: number) => Math.round(Number(n) || 0).toLocaleString("en-US");
@@ -165,9 +174,9 @@ export function VoucherCard({
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img src={LOGO} alt="School logo" style={{ width: 34, height: 34, flexShrink: 0, objectFit: "contain", background: "#fff", borderRadius: "50%", padding: 2 }} />
         <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ fontSize: 16, fontWeight: 700, lineHeight: 1.15 }}>{school.school_name}</div>
+          <div style={{ fontSize: 21, fontWeight: 800, lineHeight: 1.15, whiteSpace: "nowrap" }}>{school.school_name}</div>
           {data.campus && (
-            <div style={{ fontSize: 11.5, fontWeight: 600, marginTop: 1 }}>
+            <div style={{ fontSize: 13, fontWeight: 600, marginTop: 1, whiteSpace: "nowrap" }}>
               {fixSpelling(data.campus)}
               {phoneOfCampus(data.campus) ? ` | ${phoneOfCampus(data.campus)}` : ""}
             </div>
@@ -181,11 +190,11 @@ export function VoucherCard({
       </div>
 
       {/* the contact number of each campus */}
-      <div style={{ display: "grid", gridTemplateColumns: `repeat(${CAMPUS_CONTACTS.length}, 1fr)`, background: "#f4f7fc", borderBottom: LINE, color: TEXT, fontSize: 10 }}>
+      <div style={{ display: "grid", gridTemplateColumns: `repeat(${CAMPUS_CONTACTS.length}, 1fr)`, background: "#f4f7fc", borderBottom: LINE, color: TEXT, fontSize: 11 }}>
         {CAMPUS_CONTACTS.map((c, i) => (
           <div key={c.name} style={{ padding: "2px 6px", textAlign: "center", borderLeft: i ? LINE : "none", lineHeight: 1.25 }}>
-            <div><b>{c.name}:</b> {c.phone}</div>
-            <div style={{ fontSize: 9 }}>{[c.method, c.person].filter(Boolean).join(" - ")}</div>
+            <div style={{ whiteSpace: "nowrap", fontSize: 11 }}><b>{c.name}:</b> {c.phone}</div>
+            <div style={{ fontSize: 9.5 }}>{[c.method, c.person].filter(Boolean).join(" - ")}</div>
           </div>
         ))}
       </div>
@@ -200,10 +209,10 @@ export function VoucherCard({
         </colgroup>
         <tbody>
           <tr>
+            <L>Registration No</L>
+            <V style={{ ...left, fontWeight: 700, wordBreak: "break-all" }}>{data.registrationno || "-"}</V>
             <L>Challan No.</L>
             <V style={left}>{data.no}</V>
-            <L>Registration No</L>
-            <V style={{ fontWeight: 700, wordBreak: "break-all" }}>{data.registrationno || "-"}</V>
           </tr>
           <tr>
             <L>Student Name</L>
@@ -217,10 +226,20 @@ export function VoucherCard({
             <L>Campus</L>
             <V style={left}>{data.campus ? fixSpelling(data.campus) : "-"}</V>
           </tr>
-                    <tr>
+          <tr>
             <L>Due Date</L>
-            <V span={3} style={left}>{voucherDate(data.dueDate)}</V>
+            <V style={left}>{voucherDate(data.dueDate)}</V>
+            <L>Payment Date</L>
+            <V style={left}>{data.paymentDate ? voucherDate(data.paymentDate) : "-"}</V>
           </tr>
+          {(data.issuedAt || data.payMode) && (
+            <tr>
+              <L>{data.issuedAt ? "Issued At" : ""}</L>
+              <V style={{ ...left, fontWeight: 700 }}>{data.issuedAt ? fixSpelling(data.issuedAt) : ""}</V>
+              <L>{data.payMode ? "Payment Mode" : ""}</L>
+              <V style={{ ...left, fontWeight: 700 }}>{data.payMode || ""}</V>
+            </tr>
+          )}
         </tbody>
       </table>
 
@@ -237,7 +256,7 @@ export function VoucherCard({
         <tbody>
           <tr>
             <L>{data.feeLabel || `${data.feeMonth} Fee`}:</L>
-                        <V style={{ fontWeight: 700, fontSize: 14 }}>{num(data.tuitionFee)}</V>
+                        <V style={{ fontWeight: 700, fontSize: 15 }}>{num(data.tuitionFee)}</V>
             <L>Pending Fee:</L>
             <V>{num(data.dueAmount)}</V>
             <L>Arrears/Fine:</L>
@@ -253,7 +272,7 @@ export function VoucherCard({
           ))}
           <tr>
             <L>Pending Months:</L>
-            <V span={3} style={{ textAlign: "left" }}>{pendingMonthsText(data.pendingMonthNames)}</V>
+            <V span={3} style={{ textAlign: "left", fontSize: 13.5, fontWeight: 600 }}>{pendingMonthsText(data.pendingMonthNames)}</V>
             <L>{data.totalLabel || "Total Payable:"}</L>
             <V style={{ fontSize: 16, fontWeight: 700, color: TEXT, background: SOFT_BG }}>Rs. {num(data.total)}</V>
           </tr>

@@ -3,7 +3,7 @@
 
 import { useState, useEffect, useMemo } from "react";
 import Link from "next/link";
-import { Bell, Building2, Calendar, ChevronDown, Zap, FileText, Eye, User, Users, Wallet, Receipt, Lock, X, Search } from "lucide-react";
+import { Bell, Building2, Calendar, ChevronDown, Zap, FileText, User, Users, Wallet, Receipt, Lock, X, Search, PlusCircle } from "lucide-react";
 import { campuses } from "@/components/campusData";
 import { supabase } from "@/components/supabaseClient";
 import { GRADES, normGrade } from "@/components/gradeData";
@@ -39,6 +39,7 @@ const ROUTES = {
   teacherAttendance: "/attendance/teachers",
   fees: "/fee-management",
   feeMonths: "/fee-management/student-months",
+  addExpense: "/ledger/new",
 };
 
 const norm = (v: unknown) => String(v ?? "").trim().toLowerCase();
@@ -285,7 +286,7 @@ interface Activity { title: string; name: string; ts: string; hasTime: boolean; 
 export default function Dashboard() {
   // who is logged in: the admin starts on All Campuses, a campus user starts on their own campus.
   // Everyone can switch the dropdown to look at other campuses (the dashboard is read only).
-  const { profile, isAdmin, campus: myCampus } = useProfile();
+  const { profile, isAdmin, campus: myCampus, can } = useProfile();
 
   const [teachers, setTeachers] = useState<any[]>([]);
   const [classes, setClasses] = useState<any[]>([]);
@@ -778,20 +779,22 @@ export default function Dashboard() {
                     <small className="block text-[0.7rem] font-medium leading-tight text-slate-800">Record and manage fee payments.</small>
                   </div>
                 </Link>
-                {/* 2) Student Fee Months */}
+                {/* 2) Add Expense (only for users who may add ledger entries) */}
+                {can("ledger.new") && (
+                  <Link href={ROUTES.addExpense} className="flex items-center gap-3 rounded-lg bg-rose-50 p-3 text-left">
+                    <span className="grid size-10 shrink-0 place-items-center rounded-lg bg-rose-600 text-white"><PlusCircle className="size-5" /></span>
+                    <div>
+                      <b className="block text-xs text-navy">Add Expense</b>
+                      <small className="block text-[0.65rem] leading-tight text-slate-700">Record a new expense in the ledger.</small>
+                    </div>
+                  </Link>
+                )}
+                {/* 3) Student Fee Months */}
                 <Link href={ROUTES.feeMonths} className="flex items-center gap-3 rounded-lg bg-violet-50 p-3 text-left">
                   <span className="grid size-10 shrink-0 place-items-center rounded-lg bg-violet-600 text-white"><Wallet className="size-5" /></span>
                   <div>
                     <b className="block text-xs text-navy">Student Fee Months</b>
                     <small className="block text-[0.65rem] leading-tight text-slate-700">See the paid and unpaid months of a student.</small>
-                  </div>
-                </Link>
-                {/* 3) View Attendance */}
-                <Link href="/attendance" className="flex items-center gap-3 rounded-lg bg-emerald-50 p-3 text-left">
-                  <span className="grid size-10 shrink-0 place-items-center rounded-lg bg-emerald-600 text-white"><Eye className="size-5" /></span>
-                  <div>
-                    <b className="block text-xs text-navy">View Attendance</b>
-                    <small className="block text-[0.65rem] leading-tight text-slate-700">Check student &amp; teacher attendance.</small>
                   </div>
                 </Link>
               </div>

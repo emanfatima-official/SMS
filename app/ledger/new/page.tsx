@@ -57,6 +57,8 @@ export default function AddExpense() {
   const router = useRouter();
     // who is logged in: the admin chooses a campus, a campus user is locked to their own campus
   const { profile, isAdmin, campus: myCampus } = useProfile();
+  // a user of "All Campuses" (or the admin) works with every campus
+  const seeAll = isAdmin || (!!profile && (!myCampus || /^all\b/i.test(myCampus)));
   const [form, setForm] = useState(emptyForm);
   const [saving, setSaving] = useState(false);
   const [categories, setCategories] = useState<{ id: string; name: string; status: string | null }[]>([]);
@@ -68,7 +70,7 @@ export default function AddExpense() {
 
       useEffect(() => {
     // wait until we know who is logged in
-    if (!isAdmin && !myCampus) return;
+    if (!profile) return;
     async function load() {
       let eq = supabase
         .from("ledger_entries")
@@ -77,7 +79,7 @@ export default function AddExpense() {
         .order("entry_date", { ascending: false })
         .order("created_at", { ascending: false });
       // a campus user only sees the expenses of their own campus
-      if (!isAdmin) eq = eq.ilike("campus", myCampus);
+      if (!seeAll) eq = eq.ilike("campus", myCampus);
       const [c, e] = await Promise.all([
         supabase.from("ledger_categories").select("*").eq("type", "Expense").order("name", { ascending: true }),
         eq,
@@ -88,12 +90,12 @@ export default function AddExpense() {
       else
         setEntries(
           ((e.data || []) as any[])
-            .filter((r) => isAdmin || String(r.campus ?? "").trim().toLowerCase() === myCampus.trim().toLowerCase())
+            .filter((r) => seeAll || String(r.campus ?? "").trim().toLowerCase() === myCampus.trim().toLowerCase())
             .map((r) => ({ ...r, amount: Number(r.amount) }))
         );
     }
     load();
-  }, [isAdmin, myCampus]);
+  }, [profile?.id, seeAll, myCampus]);
    
 
   // ---------- Real numbers for the right side ----------
@@ -117,7 +119,7 @@ export default function AddExpense() {
     if (!amount || amount <= 0) return alert("Please enter an amount greater than 0.");
     if (!form.payment_type) return alert("Please select a Payment Type.");
     if (!form.expense_date) return alert("Please select a Date.");
-        const entryCampus = isAdmin ? form.campus : myCampus;
+        const entryCampus = seeAll ? form.campus : myCampus;
     if (!entryCampus) return alert("Please select a Campus.");
 
     setSaving(true);
@@ -196,12 +198,12 @@ export default function AddExpense() {
             </div>
             <div className="col-span-2">
               <label className={label}>Campus *</label>
-                            <div className={field + (isAdmin ? "" : " bg-slate-50")}>
+                            <div className={field + (seeAll ? "" : " bg-slate-50")}>
                 <Building2 className="size-3.5 text-slate-700" />
-                {isAdmin ? (
+                {seeAll ? (
                   <select className={input} value={form.campus} onChange={(e) => update("campus", e.target.value)}>
                     <option value="">Select campus</option>
-                    {campuses.map((c) => (
+                    {campuses.filter((c) => !/^\s*all\b/i.test(c.name)).map((c) => (
                       <option key={c.name} value={c.name}>{c.name}</option>
                     ))}
                   </select>
