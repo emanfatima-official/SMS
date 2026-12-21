@@ -6,7 +6,7 @@
 // added together: the amount on top and the date of the last payment below. Money that is still pending is not part of the register.
 // It is a plain function with no React and no database code, so it can be tested on its own.
 
-export type RegisterCell = { amount: number; date: string; dateText: string }; // date = "YYYY-MM-DD" of the last payment, dateText = "12/10/26"
+export type RegisterCell = { amount: number; date: string; dateText: string; na?: boolean }; // date = "YYYY-MM-DD" of the last payment, dateText = "12/10/26"
 export type RegisterStudent = {
   id: string;
   serial: number;
@@ -179,6 +179,18 @@ export function buildFeeRegister(students: any[], fees: any[], filters: Register
       if (/^\d{4}-\d{2}-\d{2}$/.test(d) && d > cells[c].date) cells[c].date = d; // the last payment date of that month
     }
     for (const c of cells) c.dateText = shortDate(c.date);
+
+    // Months before the student's first fee month are not applicable: mark them N/A (the first fee month = the oldest fee record of the student, of any status)
+    let first = Number.MAX_SAFE_INTEGER;
+    for (const r of feeRowsOf(s, idx)) {
+      const p = ymOf(r);
+      if (p) first = Math.min(first, p.y * 12 + p.m);
+    }
+    if (first !== Number.MAX_SAFE_INTEGER) {
+      const start = year * 12 + 3; // March of the register year
+      const naCount = Math.max(0, Math.min(12, first - start)); // months of this register year that come before the first fee month
+      for (let i = 0; i < naCount; i++) if (cells[i].amount <= 0) cells[i].na = true;
+    }
 
     // students who left (Inactive, Passed Out, Dropped) are listed only when they paid something in this year
     if (LEFT_STATUS.test(String(s.status ?? "")) && collected <= 0) continue;

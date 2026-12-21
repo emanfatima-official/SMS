@@ -52,6 +52,28 @@ function sameText(a: unknown, b: unknown) {
   return String(a ?? "").trim().toLowerCase() === String(b ?? "").trim().toLowerCase();
 }
 
+// Every roll number that already exists (all campuses), read page by page because Supabase returns only 1000 rows at a time.
+async function fetchAllRolls(): Promise<string[]> {
+  const out: string[] = [];
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await supabase.from("students").select("roll_number").range(from, from + 999);
+    if (error || !data) break;
+    for (const r of data as any[]) out.push(String(r.roll_number ?? "").trim());
+    if (data.length < 1000) break;
+  }
+  return out;
+}
+
+// Next roll number: 4 digits, one more than the highest 4-digit roll number in use (first one is 1001). It never repeats an existing one.
+function nextRoll(rolls: string[]): string {
+  const used = new Set(rolls);
+  let max = 1000;
+  for (const v of rolls) if (/^\d{4}$/.test(v)) max = Math.max(max, Number(v));
+  let n = max + 1;
+  while (used.has(String(n))) n++;
+  return String(n);
+}
+
 const emptyForm = {
   name: "",
   father: "",
@@ -74,15 +96,18 @@ export default function NewStudent() {
   const router = useRouter();
 
   // the admin can add a student to any campus, a campus user only to their own campus
-  const { isAdmin, campus: myCampus } = useProfile();
+  const { profile, isAdmin, campus: myCampus } = useProfile();
+  // the owner and the All-Campuses account (empty campus) can choose any campus
+  const seeAll = isAdmin || (!!profile && (!myCampus || /^all\b/i.test(myCampus)));
 
   const [form, setForm] = useState(emptyForm);
   const [saving, setSaving] = useState(false);
   const [students, setStudents] = useState<any[]>([]);
+  const [rolls, setRolls] = useState<string[] | null>(null); // null = still loading
 
   // the campus that is really used for this student
-  const campusValue = isAdmin ? form.campus : myCampus;
-  const campusChoices = isAdmin ? campuses : campuses.filter((c) => sameText(c.name, myCampus));
+  const campusValue = seeAll ? form.campus : myCampus;
+  const campusChoices = seeAll ? campuses : campuses.filter((c) => sameText(c.name, myCampus));
 
   function update(key: keyof typeof form, value: string) {
     setForm({ ...form, [key]: value });
@@ -95,7 +120,13 @@ export default function NewStudent() {
       else setStudents(data || []);
     }
     load();
+    fetchAllRolls().then(setRolls);
   }, []);
+
+  // the roll number fills itself (and again after Reset)
+  useEffect(() => {
+    if (rolls && !form.roll_number) setForm((prev) => (prev.roll_number ? prev : { ...prev, roll_number: nextRoll(rolls) }));
+  }, [rolls, form.roll_number]);
 
   // Registration Number: B-1234 for a boy, F-1234 for a girl. It never repeats an existing number.
   useEffect(() => {
@@ -110,7 +141,7 @@ export default function NewStudent() {
   }, [form.gender, students]);
 
   // ---------- Real numbers for Quick Info (for the campus of this user, or all campuses for the admin) ----------
-  const scoped = students.filter((s) => isAdmin || sameText(s.campus, myCampus));
+  const scoped = students.filter((s) => seeAll || sameText(s.campus, myCampus));
   const total = scoped.length;
   const active = scoped.filter((s) => String(s.status || "Active").toLowerCase() === "active").length;
   const newAdm = scoped.filter((s) => String(s.status || "").toLowerCase() === "new admission").length;
@@ -148,7 +179,10 @@ export default function NewStudent() {
     if (dup && !confirm("A student with the same name, father name, class, section and campus already exists. Save anyway?")) return;
 
     setSaving(true);
-    const { error } = await supabase.from("students").insert({
+    // check again just before saving: another person may have used this roll number a moment ago
+    const freshRolls = await fetchAllRolls();
+    const rollToSave = freshRolls.includes(form.roll_number) || !form.roll_number ? nextRoll(freshRolls) : form.roll_number;
+    const { data: savedRows, error } = await supabase.from("students").insert({
       name: form.name.trim(),
       father: form.father.trim(),
       father_name: form.father.trim(),
@@ -159,19 +193,24 @@ export default function NewStudent() {
       campus: campusValue,
       grade: form.grade,
       section: form.section.trim(),
-      roll_number: form.roll_number.trim(),
+      roll_number: rollToSave,
       registration_number: form.registration_number,
       admission_date: admDate,
       address: form.address.trim(),
       previous_school: form.previous_school.trim(),
       notes: form.notes,
       status: "Active",
-    });
+    }).select("id");
     setSaving(false);
     if (error) {
       alert("Could not save: " + error.message);
       return;
     }
+    if (!savedRows || savedRows.length === 0) {
+      alert("Not saved: the database did not allow this change (permission / RLS). Please ask the administrator.");
+      return;
+    }
+    if (rollToSave !== form.roll_number) alert("Roll number " + form.roll_number + " was already taken, so this student got roll number " + rollToSave + ".");
     router.push("/students");
   }
 
@@ -246,8 +285,8 @@ export default function NewStudent() {
                 <label className={label}>Campus *</label>
                 <div className={field}>
                   <Building2 className="size-3.5 text-muted" />
-                  <select className={input} value={campusValue} disabled={!isAdmin} onChange={(e) => update("campus", e.target.value)}>
-                    {isAdmin && <option value="">Select campus</option>}
+                  <select className={input} value={campusValue} disabled={!seeAll} onChange={(e) => update("campus", e.target.value)}>
+                    {seeAll && <option value="">Select campus</option>}
                     {campusChoices.map((c) => (
                       <option key={c.name} value={c.name}>{c.name}</option>
                     ))}
@@ -278,7 +317,7 @@ export default function NewStudent() {
               </div>
               <div>
                 <label className={label}>Roll Number</label>
-                <div className={field}><Hash className="size-3.5 text-muted" /><input className={input} placeholder="Enter roll number" value={form.roll_number} onChange={(e) => update("roll_number", e.target.value)} /></div>
+                <div className={field}><Hash className="size-3.5 text-muted" /><input className={input + " font-semibold text-navy"} placeholder={rolls ? "Roll number" : "Loading..."} value={form.roll_number} readOnly /></div>
               </div>
               <div>
                 <label className={label}>Registration Number</label>

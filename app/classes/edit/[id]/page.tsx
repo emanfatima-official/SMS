@@ -26,7 +26,9 @@ interface FormState {
 export default function EditClass({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
   const router = useRouter();
-  const { isAdmin, campus: myCampus } = useProfile();
+  const { profile, isAdmin, campus: myCampus } = useProfile();
+  // the admin and the All-Campuses account may change every campus
+  const seeAll = isAdmin || (!!profile && (!myCampus || /^all\b/i.test(myCampus)));
   const [form, setForm] = useState<FormState | null>(null);
   const [classCampus, setClassCampus] = useState("");
   const [saving, setSaving] = useState(false);
@@ -57,10 +59,10 @@ export default function EditClass({ params }: { params: Promise<{ id: string }> 
 
   async function handleSave() {
     if (!form) return;
-    if (!isAdmin && norm(classCampus) !== norm(myCampus)) return alert("You can only change the classes of your own campus.");
+    if (!seeAll && norm(classCampus) !== norm(myCampus)) return alert("You can only change the classes of your own campus.");
     setSaving(true);
     const code = gradeShort(form.grade) + form.section;
-    const { error } = await supabase
+    const { data: saved, error } = await supabase
       .from("classes")
       .update({
         name: form.name,
@@ -71,10 +73,15 @@ export default function EditClass({ params }: { params: Promise<{ id: string }> 
         status: form.status,
         code,
       })
-      .eq("id", id);
+      .eq("id", id)
+      .select("id");
     setSaving(false);
     if (error) {
       alert("Update nahi hua: " + error.message);
+      return;
+    }
+    if (!saved || saved.length === 0) {
+      alert("Not saved: the database did not allow this change (permission / RLS).");
       return;
     }
     router.push("/classes");
@@ -85,10 +92,10 @@ export default function EditClass({ params }: { params: Promise<{ id: string }> 
   }
 
   // a campus user cannot change the class of another campus
-  if (!isAdmin && !myCampus) {
+  if (!profile) {
     return <main className="p-4 text-sm text-muted">Loading...</main>;
   }
-  if (!isAdmin && norm(classCampus) !== norm(myCampus)) {
+  if (!seeAll && norm(classCampus) !== norm(myCampus)) {
     return (
       <main className="flex flex-col gap-3 p-4">
         <Link href="/classes" className="flex w-fit items-center gap-1 text-xs text-muted hover:text-brand">

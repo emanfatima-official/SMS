@@ -104,7 +104,9 @@ function Prefixed({ icon, error, children }: { icon: ReactNode; error?: string; 
 
 export default function AddSupportingStaff() {
   const router = useRouter();
-    const { isAdmin, campus: myCampus } = useProfile();
+    const { profile, isAdmin, campus: myCampus } = useProfile();
+  // the owner and the All-Campuses account (empty campus) can choose any campus
+  const seeAll = isAdmin || (!!profile && (!myCampus || /^all\b/i.test(myCampus)));
   const [form, setForm] = useState(emptyForm);
   const [photo, setPhoto] = useState<File | null>(null);
   const [photoUrl, setPhotoUrl] = useState("");
@@ -114,8 +116,8 @@ export default function AddSupportingStaff() {
 
     // campus user ke liye campus khud set ho jaye
   useEffect(() => {
-    if (!isAdmin && myCampus) setForm((f) => ({ ...f, campus: myCampus }));
-  }, [isAdmin, myCampus]);
+    if (!seeAll && myCampus) setForm((f) => ({ ...f, campus: myCampus }));
+  }, [seeAll, myCampus]);
   function set(key: keyof typeof emptyForm, value: string) {
     setForm((f) => ({ ...f, [key]: value }));
     setErrors((e) => ({ ...e, [key]: "" }));
@@ -145,7 +147,7 @@ export default function AddSupportingStaff() {
 
   function resetAll() {
     if (photoUrl) URL.revokeObjectURL(photoUrl);
-    setForm({ ...emptyForm, campus: !isAdmin && myCampus ? myCampus : "" });
+    setForm({ ...emptyForm, campus: !seeAll && myCampus ? myCampus : "" });
     setPhoto(null);
     setPhotoUrl("");
     setDocs({ cnic: null, police: null, appointment: null });
@@ -184,7 +186,7 @@ export default function AddSupportingStaff() {
       const policePath = docs.police ? await uploadFile(docs.police, "police") : null;
       const appointmentPath = docs.appointment ? await uploadFile(docs.appointment, "appointment") : null;
 
-      const { error } = await supabase.from("staff").insert({
+      const { data: savedRows, error } = await supabase.from("staff").insert({
         name: form.name.trim(),
         father_name: form.father.trim(),
         gender: form.gender,
@@ -196,14 +198,15 @@ export default function AddSupportingStaff() {
         salary: Number(form.salary),
         address: form.address.trim(),
         emergency_contact: form.emergency.trim(),
-                campus: isAdmin ? form.campus : myCampus,
+                campus: seeAll ? form.campus : myCampus,
         status: "Active",
         photo_path: photoPath,
         cnic_copy_path: cnicPath,
         police_verification_path: policePath,
         appointment_letter_path: appointmentPath,
-      });
+      }).select("id");
       if (error) throw error;
+      if (!savedRows || savedRows.length === 0) throw new Error("Not saved: the database did not allow this change (permission / RLS)");
       alert("Supporting staff member saved successfully.");
       router.push("/teachers");
     } catch (err: any) {
@@ -328,7 +331,7 @@ export default function AddSupportingStaff() {
               <div>
                 <Label text="Campus" required />
                 <Prefixed icon={<Building2 className="size-4" />} error={errors.campus}>
-                                    {isAdmin ? (
+                                    {seeAll ? (
                     <select className={inputCls} value={form.campus} onChange={(e) => set("campus", e.target.value)}>
                       <option value="">Select campus</option>
                       {campuses.filter((c) => !/^\s*all\b/i.test(c.name)).map((c) => <option key={c.name} value={c.name}>{c.name}</option>)}

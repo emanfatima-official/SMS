@@ -161,6 +161,8 @@ export default function Examination() {
   const { profile, isAdmin, campus: myCampus, ownsCampus } = useProfile();
   const displayName = profile?.fullName || "User";
   const roleLabel = isAdmin ? "Administrator" : "Campus Staff";
+  // the admin and the All-Campuses account may look at and change every campus
+  const seeAll = isAdmin || (!!profile && (!myCampus || /^all\b/i.test(myCampus)));
 
   const [results, setResults] = useState<Result[]>([]);
   const [students, setStudents] = useState<any[]>([]);
@@ -173,8 +175,8 @@ export default function Examination() {
 
   // Shuru mein apna campus (admin ke liye All Campuses); dropdown sab ke liye khula hai
   const [campusSel, setCampusSel] = useState<string | null>(null);
-  const campus = campusSel ?? myCampus;
-  const viewOnly = !isAdmin && !sameText(campus, myCampus);
+  const campus = campusSel ?? (seeAll ? "" : myCampus);
+  const viewOnly = !seeAll && !sameText(campus, myCampus);
 
   const [session, setSession] = useState("");
   const [fClass, setFClass] = useState("");
@@ -386,7 +388,7 @@ export default function Examination() {
   // ---------- Actions ----------
   function openAdd() {
     setEditingId(null);
-    setForm({ ...emptyForm(), campus: isAdmin ? campus : myCampus, session: session || currentSession() });
+    setForm({ ...emptyForm(), campus: seeAll ? campus : myCampus, session: session || currentSession() });
     setModal("form");
   }
   function openEdit(r: Result) {
@@ -435,11 +437,12 @@ export default function Examination() {
       total_marks: total,
       is_absent: form.is_absent,
     };
-    const { error } = editingId
-      ? await supabase.from("exam_results").update(payload).eq("id", editingId)
-      : await supabase.from("exam_results").insert(payload);
+    const { data: saved, error } = editingId
+      ? await supabase.from("exam_results").update(payload).eq("id", editingId).select("id")
+      : await supabase.from("exam_results").insert(payload).select("id");
     setBusy(false);
     if (error) return alert("Could not save: " + error.message);
+    if (!saved || saved.length === 0) return alert("Not saved: the database did not allow this change (permission / RLS).");
     setModal(null);
     loadData();
   }
@@ -581,7 +584,7 @@ export default function Examination() {
   const appearedList = studentRows.filter((s) => !s.allAbsent);
   const absentList = studentRows.filter((s) => s.allAbsent);
     // ---------- Download report (class-wise Excel) ----------
-  const reportCampus = isAdmin ? rCampus : myCampus; // a campus user can only download their own campus
+  const reportCampus = seeAll ? rCampus : myCampus; // a campus user can only download their own campus
   const reportPool = results.filter((r) => (!reportCampus || sameText(r.campus, reportCampus)) && (!rSession || r.session === rSession));
   const reportClassMap = new Map<string, string>();
   reportPool.forEach((r) => {
@@ -600,7 +603,7 @@ export default function Examination() {
   ).sort();
 
   function openReport() {
-    setRCampus(isAdmin ? campus : myCampus);
+    setRCampus(seeAll ? campus : myCampus);
     setRSession(session);
     setRClass("");
     setRSection("");
@@ -1004,7 +1007,7 @@ export default function Examination() {
             </div>
             <div>
               <label className="mb-1 block font-medium text-navy">Campus *</label>
-              <select className={field + " w-full disabled:bg-slate-100"} value={form.campus} disabled={!isAdmin} onChange={(e) => setForm({ ...form, campus: e.target.value })}>
+              <select className={field + " w-full disabled:bg-slate-100"} value={form.campus} disabled={!seeAll} onChange={(e) => setForm({ ...form, campus: e.target.value })}>
                 <option value="">Select campus</option>
                 {campusList.map((c) => <option key={c.name} value={c.name}>{c.name}</option>)}
               </select>
@@ -1065,7 +1068,7 @@ export default function Examination() {
           <div className="grid grid-cols-2 gap-3 text-xs">
             <div className="col-span-2">
               <label className="mb-1 block font-medium text-navy">Campus</label>
-              {isAdmin ? (
+              {seeAll ? (
                 <select className={field + " w-full"} value={rCampus} onChange={(e) => { setRCampus(e.target.value); setRClass(""); setRSection(""); }}>
                   <option value="">All Campuses</option>
                   {campusList.map((c) => <option key={c.name} value={c.name}>{c.name}</option>)}
