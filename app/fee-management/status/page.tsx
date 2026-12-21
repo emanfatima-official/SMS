@@ -1017,7 +1017,7 @@ const body: (string | number)[][] = list.map(({ st }, i) => [
                         <td className={regTd + " sticky z-10 whitespace-nowrap bg-white"} style={{ left: 120 }}>{st.name}</td>
                         {st.cells.map((c, i) => (
                           <td key={i} className="border-b border-r border-blue-300 p-0">
-                            <div className="h-5 overflow-hidden whitespace-nowrap border-b border-blue-200 text-center text-[11px] font-semibold leading-5 text-emerald-700">{c.amount > 0 ? Math.round(c.amount).toLocaleString("en-US") : ""}</div>
+                            <div className="h-5 overflow-hidden whitespace-nowrap border-b border-blue-200 text-center text-[11px] font-semibold leading-5 text-emerald-700">{c.amount > 0 ? Math.round(c.amount).toLocaleString("en-US") : c.na ? <span className="font-normal text-slate-400">N/A</span> : ""}</div>
                             <div className="h-5 overflow-hidden whitespace-nowrap text-center text-[10px] leading-5 text-navy">{c.dateText}</div>
                           </td>
                         ))}

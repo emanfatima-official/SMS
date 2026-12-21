@@ -3,7 +3,7 @@
 
 import { useState, useEffect, useMemo } from "react";
 import Link from "next/link";
-import { Bell, Building2, Calendar, ChevronDown, Zap, FileText, User, Users, Wallet, Receipt, Lock, X, Search, PlusCircle } from "lucide-react";
+import { Bell, Building2, Calendar, ChevronDown, Zap, FileText, User, Users, Wallet, Receipt, Lock, X, Search, PlusCircle, Printer } from "lucide-react";
 import { campuses } from "@/components/campusData";
 import { supabase } from "@/components/supabaseClient";
 import { GRADES, normGrade } from "@/components/gradeData";
@@ -15,7 +15,8 @@ const field = "rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs o
 const campusList = campuses.filter((c) => !/^\s*all\b/i.test(c.name));
 const FEE_COLORS = ["#1a6dff", "#f5a623", "#12c47a", "#9b4dff", "#ec4899", "#06b6d4"];
 const PERIODS = [
-  { v: "day", t: "Selected Date" },
+  { v: "day", t: "Today" },
+  { v: "week", t: "Last 7 Days" },
   { v: "1", t: "Last 30 Days" },
   { v: "3", t: "Last 3 Months" },
   { v: "6", t: "Last 6 Months" },
@@ -40,6 +41,7 @@ const ROUTES = {
   fees: "/fee-management",
   feeMonths: "/fee-management/student-months",
   addExpense: "/ledger/new",
+  studentList: "/student-list",
 };
 
 const norm = (v: unknown) => String(v ?? "").trim().toLowerCase();
@@ -164,7 +166,7 @@ function AttendanceCard({ title, icon, rows, loading, href, today, day }: { titl
       : days + (days === 1 ? " day" : " days") + " marked";
 
   return (
-    <div className={clickCard + " h-full"}>
+    <div className={clickCard + " h-full min-w-0"}>
       <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
         <h3 className="flex items-center gap-2 text-base font-semibold text-navy">{icon}{title}</h3>
         <select className={field} value={mode} onChange={(e) => setMode(e.target.value)} aria-label="Select period">
@@ -229,7 +231,7 @@ function BarChart({
   const ticks = [0, 1, 2, 3, 4].map((i) => i * step);
   const H = 170;
   return (
-    <div>
+    <div className="min-w-0">
       <div className="flex">
         <div className="relative mr-2 w-10 shrink-0" style={{ height: H }}>
           {ticks.map((t) => (
@@ -281,7 +283,7 @@ function BarChart({
   );
 }
 
-interface Activity { title: string; name: string; ts: string; hasTime: boolean; tag: string; tagColor: string; campus: string }
+interface Activity { title: string; name: string; ts: string; hasTime: boolean; tag: string; tagColor: string; campus: string; dayKey?: string }
 
 export default function Dashboard() {
   // who is logged in: the admin starts on All Campuses, a campus user starts on their own campus.
@@ -294,6 +296,8 @@ export default function Dashboard() {
   const [fees, setFees] = useState<any[]>([]);
   const [attendance, setAttendance] = useState<any[]>([]);
   const [apps, setApps] = useState<any[]>([]);
+  // the time at which each fee receipt was entered (receipt no -> time stamp), read from the fee collection records
+  const [receiptTimes, setReceiptTimes] = useState<Record<string, string>>({});
   const [ledger, setLedger] = useState<any[]>([]);
   // the monthly fee of every class (from the Fee Structure)
   const [structure, setStructure] = useState<Record<string, number>>({});
@@ -304,7 +308,9 @@ export default function Dashboard() {
   const [campusSel, setCampusSel] = useState<string | null>(null);
   const campus = campusSel ?? (isAdmin ? "" : myCampus);
   // true while a campus user is looking at any campus other than their own (or at All Campuses)
-  const viewingOthers = !isAdmin && norm(campus) !== norm(myCampus);
+  // the admin and the All-Campuses account may look at every campus, so they never get this notice
+  const seeAll = isAdmin || (!!profile && (!myCampus || /^all\b/i.test(myCampus)));
+  const viewingOthers = !seeAll && norm(campus) !== norm(myCampus);
   // the Class-wise Fee Collection table at the bottom
   const [period, setPeriod] = useState("day");
   // the date chosen at the top of the dashboard ("" = today)
@@ -345,7 +351,7 @@ export default function Dashboard() {
       const [t, c, f, a, ap, le, st, fs] = await Promise.all([
         fetchAll("teachers", "*"),
         fetchClasses(),
-        fetchAll("student_fees", "id,student_name,grade,campus,fee_type,period,amount,paid_amount,status,due_date,paid_date,receipt_no,created_at", "id"),
+        fetchAll("student_fees", "id,student_id,student_name,grade,campus,fee_type,period,amount,paid_amount,status,due_date,paid_date,receipt_no,created_at", "id"),
         fetchAttendance(toISO(from)),
         fetchAll("applications", "name,grade,status,campus,created_at"),
         fetchLedger(),
@@ -359,6 +365,21 @@ export default function Dashboard() {
       setLedger(le.rows);
       setStudents(st.rows);
       setAttendance(a.rows);
+      // the time of each receipt; if this table has no time column the times are just not shown
+      try {
+        const rc = await fetchAll("fee_collections", "receipt_no,created_at");
+        const tm: Record<string, string> = {};
+        if (!rc.error) {
+          rc.rows.forEach((x) => {
+            const k = String(x.receipt_no ?? "");
+            const t = String(x.created_at ?? "");
+            if (k && t && (!tm[k] || t < tm[k])) tm[k] = t;
+          });
+        }
+        setReceiptTimes(tm);
+      } catch {
+        setReceiptTimes({});
+      }
       const s: Record<string, number> = {};
       fs.rows.forEach((r) => {
         s[normGrade(r.grade)] = num(r.monthly_fee);
@@ -402,7 +423,7 @@ export default function Dashboard() {
   const inColRange = makeRange(colRange);
   const inExpRange = makeRange(expRange);
   const cutoff = (() => {
-    if (period === "all" || period === "day" || !now) return "";
+    if (period === "all" || period === "day" || period === "week" || !now) return "";
     const d = new Date(now);
     d.setMonth(d.getMonth() - Number(period));
     return toISO(d);
@@ -429,13 +450,12 @@ export default function Dashboard() {
     const expected = mine.filter((s) => !s.is_free).reduce((t, s) => t + num(s.monthly_fee), 0);
     const ofCampus = fees.filter((r) => ck(r.campus) === ck(c.name));
     const collected = ofCampus.filter((r) => inColRange(r.paid_date)).reduce((t, r) => t + num(r.paid_amount), 0);
-       // the percentage follows the range chosen in the dropdown: what was collected in that range / the monthly fee of the campus
+    // the percentage follows the range chosen in the dropdown: what was collected in that range / the monthly fee of the campus
     // (All Time: the monthly fee is counted for every month of the session so far, March to the chosen month)
     const monthsInRange = colRange === "all" ? Math.max(1, dayY * 12 + dayM - (2026 * 12 + 2) + 1) : 1;
     return { name: campusShort(c.name), students: mine.length, expected, collected, pct: pctOf(collected, expected * monthsInRange) };
   });
   const totalCollected = campusStats.reduce((t, c) => t + c.collected, 0);
-  
 
   // ---------- Expenses of the three campuses ----------
   const isExpense = (e: any) => norm(e.type) === "expense";
@@ -535,23 +555,87 @@ export default function Dashboard() {
   const teachersPresent = teacherAtt.filter((r) => String(r.date) === day && norm(r.status) === "present").length;
 
   // ---------- Class-wise fee collection ----------
-  const periodFees =
-    period === "day"
-      ? fees.filter((r) => inCampus(r) && paidOnDay(r) && num(r.paid_amount) > 0)
-      : fees.filter((r) => inCampus(r) && (!cutoff || feeDate(r) >= cutoff));
+  // Every class (P.G to Ten) is always listed, also when it has no fees.
+  // Today / Last 7 Days:  Collected = fees paid in that time, Pending = fees still unpaid (due up to the chosen date), Total Fee = Collected + Pending.
+  // The other periods:    Total Fee = fees that fall due in the period, Collected = what was paid of them, Pending = what is still unpaid of them.
+  const windowMode = period === "day" || period === "week";
+  const inWeekPaid = makeRange("week");
   const byClass = new Map<string, { total: number; paid: number; pending: number }>();
-  periodFees.forEach((r) => {
+  GRADES.forEach((g) => byClass.set(g, { total: 0, paid: 0, pending: 0 }));
+  const bucket = (r: any) => {
     const k = gradeKey(r.grade) || "No Class";
     const cur = byClass.get(k) || { total: 0, paid: 0, pending: 0 };
-    cur.total += num(r.amount);
-    cur.paid += num(r.paid_amount);
-    cur.pending += pendingOf(r);
     byClass.set(k, cur);
+    return cur;
+  };
+  fees.filter((r) => inCampus(r)).forEach((r) => {
+    if (windowMode) {
+      const paidIn = period === "day" ? paidOnDay(r) : inWeekPaid(r.paid_date);
+      const got = paidIn ? num(r.paid_amount) : 0;
+      const owed = feeDate(r) <= day ? pendingOf(r) : 0;
+      if (got <= 0 && owed <= 0) return;
+      const cur = bucket(r);
+      cur.paid += got;
+      cur.pending += owed;
+      cur.total += got + owed;
+    } else if (!cutoff || feeDate(r) >= cutoff) {
+      const cur = bucket(r);
+      cur.total += num(r.amount);
+      cur.paid += num(r.paid_amount);
+      cur.pending += pendingOf(r);
+    }
   });
-  const classFees = Array.from(byClass.entries()).sort((a, b) => {
-    const ia = GRADES.indexOf(a[0]), ib = GRADES.indexOf(b[0]);
-    return (ia < 0 ? 999 : ia) - (ib < 0 ? 999 : ib);
-  });
+  const classFees = Array.from(byClass.entries())
+    .filter(([k, v]) => GRADES.includes(k) || v.total > 0 || v.paid > 0 || v.pending > 0)
+    .sort((a, b) => {
+      const ia = GRADES.indexOf(a[0]), ib = GRADES.indexOf(b[0]);
+      return (ia < 0 ? 999 : ia) - (ib < 0 ? 999 : ib);
+    });
+
+  // overall total of the class-wise table
+  const grand = classFees.reduce((t, [, v]) => ({ total: t.total + v.total, paid: t.paid + v.paid, pending: t.pending + v.pending }), { total: 0, paid: 0, pending: 0 });
+  const longDate = (iso: string) => new Date(iso + "T12:00:00").toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
+  const periodLabel =
+    period === "day" ? (isToday ? "Today (" + dayShort + ")" : dayShort)
+    : period === "week" ? "Last 7 Days (" + longDate(weekStart) + " to " + dayShort + ")"
+    : PERIODS.find((x) => x.v === period)?.t || "";
+  const periodNote =
+    period === "day" || period === "week"
+      ? "Collected = fees paid " + (period === "day" ? (isToday ? "today" : "on " + dayShort) : "in the last 7 days") + ". Pending = fees still unpaid up to " + dayShort + ". Total Fee = Collected + Pending."
+      : "Total Fee = fees that fall due in this period. Collected = paid of them. Pending = still unpaid of them.";
+
+  function printClassFees() {
+    const esc = (v: string) => v.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const line = (name: string, v: { total: number; paid: number; pending: number }, cls = "") =>
+      `<tr class="${cls}"><td class="l">${esc(name)}</td><td>${money(v.total)}</td><td>${money(v.paid)}</td><td>${money(v.pending)}</td><td>${pctOf(v.paid, v.total).toFixed(0)}%</td><td>${pctOf(v.pending, v.total).toFixed(0)}%</td></tr>`;
+    const body = classFees.map(([cls, v]) => line(cls, v)).join("") + line("TOTAL", grand, "t");
+    const w = window.open("", "_blank");
+    if (!w) {
+      alert("Please allow pop-ups to print this report.");
+      return;
+    }
+    w.document.write(`<html><head><title>Class-wise Fee Collection</title><style>
+      @page{size:A4 portrait;margin:12mm}
+      body{font-family:Arial,sans-serif;color:#0a1f5c;margin:0}
+      h1{text-align:center;font-size:18px;margin:0 0 2px} h2{text-align:center;font-size:14px;margin:0 0 8px}
+      .m{display:flex;justify-content:space-between;font-size:11px;margin-bottom:8px}
+      .s{display:flex;gap:8px;margin-bottom:10px}
+      .s div{flex:1;border:1px solid #9db4e6;border-radius:6px;padding:6px 8px;font-size:11px} .s b{display:block;font-size:15px;margin-top:2px}
+      table{width:100%;border-collapse:collapse;font-size:12px}
+      th,td{border:1px solid #9db4e6;padding:6px 8px;text-align:right} th{background:#e9efff} td.l,th.l{text-align:left}
+      tr.t td{background:#f1f5ff;font-weight:bold}
+      .n{font-size:10px;color:#555;margin-top:8px}
+    </style></head><body>
+      <h1>Muslim Model High School Pattoki</h1><h2>Class-wise Fee Collection</h2>
+      <div class="m"><span>Period: <b>${esc(periodLabel)}</b></span><span>Campus: <b>${esc(campus || "All Campuses")}</b></span><span>Printed on: ${esc(new Date().toLocaleString("en-GB"))}</span></div>
+      <div class="s"><div>Total Fee<b>${money(grand.total)}</b></div><div>Collected<b>${money(grand.paid)}</b></div><div>Pending<b>${money(grand.pending)}</b></div><div>Pending %<b>${pctOf(grand.pending, grand.total).toFixed(0)}%</b></div></div>
+      <table><thead><tr><th class="l">Class</th><th>Total Fee</th><th>Collected</th><th>Pending</th><th>% Collected</th><th>% Pending</th></tr></thead><tbody>${body}</tbody></table>
+      <div class="n">${esc(periodNote)}</div>
+    </body></html>`);
+    w.document.close();
+    w.focus();
+    setTimeout(() => w.print(), 300);
+  }
 
   // ---------- The list of students that is open on the screen ----------
   const listRows = (() => {
@@ -578,15 +662,17 @@ export default function Dashboard() {
 
   // ---------- Recent activity of the chosen date (real records) ----------
   const activity: Activity[] = [];
-  const receipts = new Map<string, { name: string; grade: string; total: number; date: string; campus: string }>();
+  // a fee row without a campus takes the campus of its student
+  const studentCampus = new Map<string, string>(students.map((x) => [String(x.id), String(x.campus ?? "")]));
+  const receipts = new Map<string, { name: string; grade: string; total: number; date: string; campus: string; time: string }>();
   fees.filter((r) => inCampus(r) && r.paid_date && num(r.paid_amount) > 0).forEach((r) => {
     const k = r.receipt_no || r.id;
-    const cur = receipts.get(k) || { name: r.student_name, grade: gradeKey(r.grade), total: 0, date: String(r.paid_date), campus: String(r.campus ?? "") };
+    const cur = receipts.get(k) || { name: r.student_name, grade: gradeKey(r.grade), total: 0, date: String(r.paid_date), campus: String(r.campus || studentCampus.get(String(r.student_id)) || ""), time: receiptTimes[String(r.receipt_no ?? "")] || "" };
     cur.total += num(r.paid_amount);
     receipts.set(k, cur);
   });
   receipts.forEach((r) =>
-    activity.push({ title: "Fee Received", name: `${r.name} (${r.grade || "-"}) - ${money(r.total)}`, ts: r.date, hasTime: false, tag: "Paid", tagColor: "bg-emerald-100 text-emerald-700", campus: r.campus })
+    activity.push({ title: "Fee Received", name: `${r.name} (${r.grade || "-"}) - ${money(r.total)}`, ts: r.time || r.date, hasTime: !!r.time, dayKey: r.date.slice(0, 10), tag: "Paid", tagColor: "bg-emerald-100 text-emerald-700", campus: r.campus })
   );
   apps.filter(inCampus).forEach((a) =>
     activity.push({
@@ -604,6 +690,7 @@ export default function Dashboard() {
   );
   // the local date of an activity (a time stamp is converted to the local date, so night entries stay on the right day)
   const activityDay = (a: Activity) => {
+    if (a.dayKey) return a.dayKey;
     if (!a.hasTime) return a.ts.slice(0, 10);
     const d = new Date(a.ts);
     return isNaN(d.getTime()) ? "" : toISO(d);
@@ -625,9 +712,9 @@ export default function Dashboard() {
   );
 
   return (
-    <main className="flex flex-col gap-3 px-4 pb-4 pt-2">
-      {/* One row: welcome on the left, date + campus + bell + profile on the right */}
-      <header className="flex items-center justify-between gap-3">
+    <main className="flex w-full min-w-0 flex-col gap-3 px-4 pb-4 pt-2">
+      {/* One row: welcome on the left, date + campus + bell + profile on the right (wraps on a narrow window) */}
+      <header className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0 shrink">
           <h1 className="text-2xl font-bold leading-tight text-navy">Welcome Back, {profile?.fullName || "Admin"}!</h1>
           <p className="text-xs text-slate-700">Here&apos;s what&apos;s happening at Muslim Model High School Pattoki.</p>
@@ -694,10 +781,11 @@ export default function Dashboard() {
         </div>
       )}
 
-      {/* The six main boxes (3 rows x 2) on the left, Quick Actions and Recent Activity on the right */}
-      <section className="grid grid-cols-[1fr_1fr_0.75fr] gap-3">
+      {/* The six main boxes (3 rows x 2) on the left, Quick Actions and Recent Activity on the right.
+          minmax(0, ...) keeps the three columns in their 1 : 1 : 0.75 shape, whatever is inside them. */}
+      <section className="grid w-full grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,0.75fr)] gap-3">
         {/* Row 1, left: Fee Collection of the three campuses */}
-        <div className={clickCard + " col-start-1 row-start-1 flex h-full flex-col"}>
+        <div className={clickCard + " col-start-1 row-start-1 flex h-full min-w-0 flex-col"}>
           <div className="mb-2 flex items-center justify-between gap-2">
             <h3 className="flex items-center gap-2 text-base font-semibold text-navy"><Wallet className="size-4 text-brand" /> Fee Collection</h3>
             {rangeSelect(colRange, setColRange)}
@@ -725,20 +813,20 @@ export default function Dashboard() {
                     </span>
                   </div>
                   <div className="h-1.5 overflow-hidden rounded-full bg-slate-100">
-                                       <div className="h-full rounded-full" style={{ width: Math.min(100, c.pct) + "%", background: campusColor(c.name) }} />
+                    <div className="h-full rounded-full" style={{ width: Math.min(100, c.pct) + "%", background: campusColor(c.name) }} />
                   </div>
                   <div className="mt-0.5 text-[0.6rem] text-slate-600">{c.students.toLocaleString()} active students</div>
                 </div>
               ))}
             </div>
-                        <p className="mt-2 text-[0.6rem] text-slate-600">
+            <p className="mt-2 text-[0.6rem] text-slate-600">
               % = fees collected {rangeText(colRange)} / monthly fee of the active students of the campus{colRange === "all" ? " (for all the months so far)" : ""}.
             </p>
           </Link>
         </div>
 
         {/* Row 1, middle: Expenses of the three campuses */}
-        <div className={clickCard + " col-start-2 row-start-1 flex h-full flex-col"}>
+        <div className={clickCard + " col-start-2 row-start-1 flex h-full min-w-0 flex-col"}>
           <div className="mb-2 flex items-center justify-between gap-2">
             <h3 className="flex items-center gap-2 text-base font-semibold text-navy"><Receipt className="size-4 text-brand" /> Expenses</h3>
             {rangeSelect(expRange, setExpRange)}
@@ -766,7 +854,7 @@ export default function Dashboard() {
         </div>
 
         {/* Right column (3 rows tall): Quick Actions + Recent Activity. Recent Activity scrolls inside its own box. */}
-        <div className="relative col-start-3 row-span-4 row-start-1">
+        <div className="relative col-start-3 row-span-4 row-start-1 min-w-0">
           <div className="absolute inset-0 flex flex-col gap-3">
             <div className={card + " shrink-0"}>
               <h3 className="mb-2 flex items-center gap-2 text-base font-semibold text-navy"><Zap className="size-4" /> Quick Actions</h3>
@@ -777,6 +865,14 @@ export default function Dashboard() {
                   <div>
                     <b className="block text-base font-bold text-navy">Collect Fee</b>
                     <small className="block text-[0.7rem] font-medium leading-tight text-slate-800">Record and manage fee payments.</small>
+                  </div>
+                </Link>
+                {/* 1b) Fee Reports: opens the Fee Reports page of Fee Management */}
+                <Link href="/fee-management/reports" className="flex items-center gap-3 rounded-lg bg-violet-50 p-3 text-left">
+                  <span className="grid size-10 shrink-0 place-items-center rounded-lg bg-violet-600 text-white"><FileText className="size-5" /></span>
+                  <div>
+                    <b className="block text-xs text-navy">Fee Reports</b>
+                    <small className="block text-[0.65rem] leading-tight text-slate-700">View detailed fee reports and summaries.</small>
                   </div>
                 </Link>
                 {/* 2) Add Expense (only for users who may add ledger entries) */}
@@ -797,6 +893,14 @@ export default function Dashboard() {
                     <small className="block text-[0.65rem] leading-tight text-slate-700">See the paid and unpaid months of a student.</small>
                   </div>
                 </Link>
+                {/* 4) Student List: the Student dashboard without the graphs */}
+                <Link href={ROUTES.studentList} className="flex items-center gap-3 rounded-lg bg-emerald-50 p-3 text-left">
+                  <span className="grid size-10 shrink-0 place-items-center rounded-lg bg-emerald-600 text-white"><Users className="size-5" /></span>
+                  <div>
+                    <b className="block text-xs text-navy">Student List</b>
+                    <small className="block text-[0.65rem] leading-tight text-slate-700">Add, view, edit or manage students.</small>
+                  </div>
+                </Link>
               </div>
             </div>
 
@@ -811,7 +915,7 @@ export default function Dashboard() {
                       <b className="text-navy">{a.title}</b>
                       <div className="text-[0.65rem] text-slate-700">{a.name}</div>
                       {/* the admin sees at which campus each activity happened */}
-                      {isAdmin && a.campus && (
+                      {a.campus && (
                         <span
                           className="mt-1 inline-block rounded-full px-2 py-0.5 text-[0.6rem] font-medium"
                           style={{ background: campusColor(a.campus) + "22", color: campusColor(a.campus) }}
@@ -832,7 +936,7 @@ export default function Dashboard() {
         </div>
 
         {/* Row 2, left: Fee chart, day by day, one bar for each campus */}
-        <div className={clickCard + " col-start-1 row-start-2 flex h-full flex-col"}>
+        <div className={clickCard + " col-start-1 row-start-2 flex h-full min-w-0 flex-col"}>
           <div className="mb-2 flex items-center justify-between gap-2">
             <h3 className="flex items-center gap-2 text-base font-semibold text-navy"><Zap className="size-4 text-brand" /> Fee Collection - Day by Day</h3>
             <select className={field} value={chartDays} onChange={(e) => { setChartDays(e.target.value); setExpSel(null); }} aria-label="Select days">
@@ -847,7 +951,7 @@ export default function Dashboard() {
         </div>
 
         {/* Row 2, middle: Expenses chart. Click a bar to see which expenses it is made of. */}
-        <div className={card + " col-start-2 row-start-2 flex h-full flex-col"}>
+        <div className={card + " col-start-2 row-start-2 flex h-full min-w-0 flex-col"}>
           <div className="mb-2 flex items-center justify-between gap-2">
             <h3 className="flex items-center gap-2 text-base font-semibold text-navy"><Receipt className="size-4 text-brand" /> Expenses - Day by Day</h3>
             <span className="text-[0.65rem] text-slate-700">Click a bar to see the expenses</span>
@@ -890,7 +994,7 @@ export default function Dashboard() {
         </div>
 
         {/* Row 3, wide (right above Classes and Teachers): the fees of one month, by the month they were received in */}
-        <div className={card + " col-span-2 col-start-1 row-start-3"}>
+        <div className={card + " col-span-2 col-start-1 row-start-3 min-w-0"}>
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
             <h3 className="flex items-center gap-2 text-base font-semibold text-navy"><Calendar className="size-4 text-brand" /> Fees Received by Month</h3>
             <div className="flex flex-wrap items-center gap-2 text-xs text-navy">
@@ -916,7 +1020,7 @@ export default function Dashboard() {
               </div>
             </div>
           </div>
-          <div className="grid grid-cols-[15rem_1fr] gap-4">
+          <div className="grid grid-cols-[15rem_minmax(0,1fr)] gap-4">
             <div className="flex flex-col justify-center rounded-xl bg-blue-50 p-3">
               <p className="text-xs font-medium text-navy">
                 {monthName(feeSel)} fees received in {monthName(rcvSel)}
@@ -955,7 +1059,7 @@ export default function Dashboard() {
         </div>
 
         {/* Row 4, left: Classes - the active students of the school and of every campus */}
-        <div className={card + " col-start-1 row-start-4 flex h-full flex-col"}>
+        <div className={card + " col-start-1 row-start-4 flex h-full min-w-0 flex-col"}>
           <div className="mb-2 flex items-center justify-between gap-2">
             <h3 className="flex items-center gap-2 text-base font-semibold text-navy"><Users className="size-4 text-brand" /> Classes &amp; Students</h3>
             <Link href={ROUTES.classes} className="text-[0.7rem] font-medium text-brand hover:underline">Open Classes</Link>
@@ -992,7 +1096,7 @@ export default function Dashboard() {
         </div>
 
         {/* Row 4, middle: Teachers */}
-        <div className={card + " col-start-2 row-start-4 flex h-full flex-col"}>
+        <div className={card + " col-start-2 row-start-4 flex h-full min-w-0 flex-col"}>
           <div className="mb-2 flex items-center justify-between gap-2">
             <h3 className="flex items-center gap-2 text-base font-semibold text-navy"><User className="size-4 text-brand" /> Teachers</h3>
             <Link href={ROUTES.teacherAttendance} className="text-[0.7rem] font-medium text-brand hover:underline">Attendance</Link>
@@ -1018,26 +1122,44 @@ export default function Dashboard() {
         </div>
 
         {/* More details: the attendance of the students and the teachers */}
-        <div className="col-span-3 col-start-1 row-start-5 grid grid-cols-2 gap-3">
+        <div className="col-span-3 col-start-1 row-start-5 grid min-w-0 grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-3">
           <AttendanceCard title="Student Attendance" icon={<Calendar className="size-4 text-brand" />} rows={studentAtt} today={todayIso} day={day} loading={loading} href={ROUTES.studentAttendance} />
           <AttendanceCard title="Teacher Attendance" icon={<User className="size-4 text-brand" />} rows={teacherAtt} today={todayIso} day={day} loading={loading} href={ROUTES.teacherAttendance} />
         </div>
 
         {/* More details: Class-wise Fee Collection */}
-        <div className={card + " col-span-3 col-start-1 row-start-6"}>
+        <div className={card + " col-span-3 col-start-1 row-start-6 min-w-0"}>
           <div className="mb-2 flex items-center">
             <h3 className="mr-auto text-base font-semibold text-navy">Class-wise Fee Collection</h3>
+            <button type="button" onClick={printClassFees} className="mr-2 flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-brand hover:bg-blue-50">
+              <Printer className="size-4" /> Print
+            </button>
             <select className={field} value={period} onChange={(e) => setPeriod(e.target.value)}>
-              {PERIODS.map((p) => <option key={p.v} value={p.v}>{p.t}</option>)}
+              {PERIODS.map((p) => <option key={p.v} value={p.v}>{p.v === "day" && !isToday ? "Selected Date" : p.t}</option>)}
             </select>
+          </div>
+          <p className="mb-2 text-[0.65rem] text-slate-700">{periodNote} - {campus ? campusShort(campus) : "all campuses"}</p>
+          {/* Overall total of all the classes */}
+          <div className="mb-3 grid grid-cols-4 gap-3">
+            {[
+              { t: "Total Fee", v: money(grand.total), c: "text-navy bg-blue-50" },
+              { t: "Total Collected", v: money(grand.paid), c: "text-emerald-700 bg-emerald-50" },
+              { t: "Total Pending", v: money(grand.pending), c: "text-red-600 bg-red-50" },
+              { t: "Pending %", v: pctOf(grand.pending, grand.total).toFixed(0) + "%", c: "text-amber-700 bg-amber-50" },
+            ].map((x) => (
+              <div key={x.t} className={"rounded-lg px-3 py-2 " + x.c}>
+                <div className="text-[0.65rem] font-medium text-slate-700">{x.t}</div>
+                <div className="text-lg font-bold">{loading ? "-" : x.v}</div>
+              </div>
+            ))}
           </div>
           <table className="w-full text-left text-xs">
             <thead className="bg-blue-50">
-              <tr>{["Class", "Total Fee", "Collected", "Pending", "%"].map((h) => <th key={h} className="p-2 font-semibold text-navy">{h}</th>)}</tr>
+              <tr>{["Class", "Total Fee", "Collected", "Pending", "% Collected", "% Pending"].map((h) => <th key={h} className="p-2 font-semibold text-navy">{h}</th>)}</tr>
             </thead>
             <tbody>
-              {loading && <tr><td colSpan={5} className="p-3 text-center text-slate-700">Loading...</td></tr>}
-              {!loading && classFees.length === 0 && <tr><td colSpan={5} className="p-3 text-center text-slate-700">{period === "day" ? "No fees were collected on this date." : "No fee records in this period."}</td></tr>}
+              {loading && <tr><td colSpan={6} className="p-3 text-center text-slate-700">Loading...</td></tr>}
+              {!loading && classFees.length === 0 && <tr><td colSpan={6} className="p-3 text-center text-slate-700">No fee records found.</td></tr>}
               {classFees.map(([cls, v]) => {
                 const p = pctOf(v.paid, v.total);
                 return (
@@ -1049,9 +1171,20 @@ export default function Dashboard() {
                     <td className="p-2">
                       <span className={"rounded-full px-2.5 py-0.5 " + (p >= 80 ? "bg-emerald-100 text-emerald-700" : p >= 50 ? "bg-amber-100 text-amber-700" : "bg-red-100 text-red-600")}>{p.toFixed(0)}%</span>
                     </td>
+                    <td className="p-2 font-medium text-red-600">{pctOf(v.pending, v.total).toFixed(0)}%</td>
                   </tr>
                 );
               })}
+              {!loading && classFees.length > 0 && (
+                <tr className="bg-slate-100 font-semibold text-navy">
+                  <td className="p-2">Total</td>
+                  <td className="p-2">{money(grand.total)}</td>
+                  <td className="p-2 text-emerald-700">{money(grand.paid)}</td>
+                  <td className="p-2 text-red-600">{money(grand.pending)}</td>
+                  <td className="p-2">{pctOf(grand.paid, grand.total).toFixed(0)}%</td>
+                  <td className="p-2 text-red-600">{pctOf(grand.pending, grand.total).toFixed(0)}%</td>
+                </tr>
+              )}
             </tbody>
           </table>
         </div>

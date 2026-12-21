@@ -9,7 +9,7 @@ export type RegisterResult = {
       serial: number;
       admissionNo: string;
       name: string;
-      cells: { amount: number; dateText: string }[];
+      cells: { amount: number; dateText: string; na?: boolean }[];
     }[];
     collected: number;
     monthTotals: number[];
@@ -48,6 +48,7 @@ const STYLE = `
   td.n{text-align:left;padding-left:3px;white-space:nowrap}
   td.one{height:7.5mm}
   .top{height:3.8mm;line-height:3.8mm;font-weight:bold;color:#15803d;border-bottom:1px solid #d3def5}
+  .na{color:#94a3b8;font-weight:normal}
   .bot{height:3.6mm;line-height:3.6mm;font-size:6.5px;color:#0a1f5c}
   .tot td{background:#f1f5ff;font-weight:bold;height:7mm;color:#15803d}
   .tot td.l{color:#0a1f5c}
@@ -65,7 +66,7 @@ export function buildFeeRegisterPrintHTML(result: RegisterResult, meta: Register
         .map(
           (s) =>
             `<tr><td class="one">${s.serial}</td><td class="one">${esc(s.admissionNo)}</td><td class="one n">${esc(s.name)}</td>` +
-            s.cells.map((c) => `<td><div class="top">${num(c.amount)}</div><div class="bot">${esc(c.dateText)}</div></td>`).join("") +
+            s.cells.map((c) => `<td><div class="top">${c.amount > 0 ? num(c.amount) : c.na ? '<span class="na">N/A</span>' : ""}</div><div class="bot">${esc(c.dateText)}</div></td>`).join("") +
             `</tr>`
         )
         .join("");

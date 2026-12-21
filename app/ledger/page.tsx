@@ -25,6 +25,7 @@ import {
 import { campuses } from "@/components/campusData";
 import { supabase } from "@/components/supabaseClient";
 import { useProfile } from "@/components/profileContext";
+import { OWNERS, ownerOfCampus } from "@/components/owners";
 
 interface Entry {
   id: string;
@@ -316,6 +317,14 @@ export default function Ledger() {
     .filter((w) => String(w.withdraw_date).slice(0, 10) >= from && String(w.withdraw_date).slice(0, 10) <= to)
     .reduce((s, w) => s + w.amount, 0);
   const ownerTakenAll = campusWithdrawals.reduce((s, w) => s + w.amount, 0);
+  // what each of the two owners took in the selected period (by the campus the money belongs to)
+  const ownerTakenBy = OWNERS.map((o) => ({
+    ...o,
+    amount: campusWithdrawals
+      .filter((w) => ownerOfCampus(w.campus)?.key === o.key)
+      .filter((w) => String(w.withdraw_date).slice(0, 10) >= from && String(w.withdraw_date).slice(0, 10) <= to)
+      .reduce((s, w) => s + w.amount, 0),
+  }));
   const allTimeBalance = campusEntries.reduce((s, e) => s + (e.type === "Income" ? e.amount : -e.amount), 0);
   const cashInHand = allTimeBalance - ownerTakenAll;
    
@@ -683,17 +692,19 @@ export default function Ledger() {
               );
             })}
           </div>
-                    <div className="grid grid-cols-2 gap-3">
-            <div className={card + " flex items-center gap-3"}>
-              <div className="grid size-12 shrink-0 place-items-center rounded-full bg-orange-100">
-                <Wallet className="size-5 text-orange-600" />
+                    <div className="grid grid-cols-3 gap-3">
+            {ownerTakenBy.map((o) => (
+              <div key={o.key} className={card + " flex items-center gap-3"}>
+                <div className="grid size-12 shrink-0 place-items-center rounded-full bg-orange-100">
+                  <Wallet className="size-5 text-orange-600" />
+                </div>
+                <div>
+                  <h4 className="text-xs font-semibold text-navy">{o.name} Took</h4>
+                  <div className="text-xl font-bold text-navy">{show(money(o.amount))}</div>
+                  <div className="text-[0.65rem] text-slate-700">{o.campuses.join(" + ")}</div>
+                </div>
               </div>
-              <div>
-                <h4 className="text-xs font-semibold text-navy">Owner Took</h4>
-                <div className="text-xl font-bold text-navy">{show(money(ownerTaken))}</div>
-                <div className="text-[0.65rem] text-slate-700">In the selected period</div>
-              </div>
-            </div>
+            ))}
             <div className={card + " flex items-center gap-3"}>
               <div className="grid size-12 shrink-0 place-items-center rounded-full bg-emerald-100">
                 <Scale className="size-5 text-emerald-600" />

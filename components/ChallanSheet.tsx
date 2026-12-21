@@ -1,7 +1,8 @@
 "use client";
-import { useState } from "react";
+import { CSSProperties, useState } from "react";
 import { useSchoolInfo } from "@/components/useSchoolInfo";
 import { CAMPUS_CONTACTS } from "@/components/FeeVoucher";
+import { tokenTimeText } from "@/components/slipToken";
 
 // The school logo. Put the logo file in the project's "public" folder and write its name here
 // (for example "images/logo.png" for public/logo.png). If the file is not found, the MMHS circle is shown instead.
@@ -36,7 +37,14 @@ export interface ChallanData {
   // only Collect Fee sends these two: the campus where the fee was received (replaces the stamp) and how it was paid
   receivedAt?: string;
   payMode?: string; // "Cash" or "Online Payment"
+  // only Collect Fee sends these: the token number of the day (1, 2, 3 ...) and the time the slip was made
+  tokenNo?: number;
+  tokenTime?: string;
 }
+
+// the big slip (1 or 2 copies): how much larger the letters are than the small slip, and how tall each copy is on the paper
+const BIG_SCALE = 1.0;
+const BIG_HEIGHT_MM = 165;
 
 const COPIES = [
   {
@@ -73,7 +81,7 @@ const C39: Record<string, string> = {
   Y: "wwnnwnnnn", Z: "nwwnwnnnn", "*": "nwnnwnwnn",
 };
 
-function Barcode({ value }: { value: string }) {
+function Barcode({ value, scale = 1 }: { value: string; scale?: number }) {
   const text = "*" + value.toUpperCase().replace(/[^0-9A-Z]/g, "") + "*";
   const rects: { x: number; w: number }[] = [];
   let x = 0;
@@ -88,7 +96,7 @@ function Barcode({ value }: { value: string }) {
     x += 1;
   }
   return (
-    <svg viewBox={`0 0 ${x} 40`} preserveAspectRatio="none" style={{ width: 190, height: 38 }}>
+    <svg viewBox={`0 0 ${x} 40`} preserveAspectRatio="none" style={{ width: 190 * scale, height: 38 * scale }}>
       {rects.map((r, i) => (
         <rect key={i} x={r.x} y={0} width={r.w} height={40} fill="#111" />
       ))}
@@ -141,21 +149,48 @@ export default function ChallanSheet({ data, copies = 3, hideRoll = false }: { d
   // if the logo file is missing, the MMHS circle is shown instead
   const [logoOk, setLogoOk] = useState(true);
 
-  // the rows at the top of the challan
+  // 1 or 2 copies = a big slip that fills the page (larger letters, the details in 2 columns).
+  // 3 copies = the small slip as before. Change BIG_SCALE to make the letters larger or smaller.
+  const big = copies <= 2;
+  const k = big ? BIG_SCALE : 1;
+  // a font size in rem, scaled for the big slip
+  const fs = (rem: number, extra?: CSSProperties): CSSProperties => ({ fontSize: rem * k + "rem", ...extra });
+
+  const sec = String(data.section ?? "").trim();
+  const classText = (data.className || "-") + (sec ? " - " + sec : "");
+  const campusText = (c: string) => c.replace(/bader/gi, "Badar");
+
+  // the details at the top: big slip = 4 or 5 lines of two columns, small slip = one detail per line (as before)
+  const pairs: [string, string, string, string][] = [
+    ["Registration No", data.registrationNo || "-", "Challan No.", data.no],
+    ["Student Name", data.studentName, "Father Name", data.fatherName || "-"],
+    ["Class", classText, "Campus", data.campusLabel ? campusText(data.campusLabel) : "-"],
+    ["Due Date", fmtDate(data.dueDate), data.paidDate ? "Payment Date" : "", data.paidDate ? fmtDate(data.paidDate) : ""],
+  ];
+  if (data.receivedAt || data.payMode) {
+    pairs.push([data.receivedAt ? "Received At" : "", data.receivedAt ? campusText(data.receivedAt) : "", data.payMode ? "Payment Mode" : "", data.payMode || ""]);
+  }
+  if (data.tokenNo) pairs.push(["Token No", String(data.tokenNo), "Slip Time", tokenTimeText(data.tokenTime) || "-"]);
+  if (!hideRoll) pairs.push(["Roll No", data.rollNo || "-", "", ""]);
+
   const infoRows: string[][] = [
     ["Challan No.", data.no],
     ["Student Name", data.studentName],
     ["Registration No", data.registrationNo || "-"],
   ];
+  if (data.tokenNo) {
+    infoRows.push(["Token No", String(data.tokenNo)]);
+    infoRows.push(["Slip Time", tokenTimeText(data.tokenTime) || "-"]);
+  }
   if (!hideRoll) infoRows.push(["Roll No", data.rollNo || "-"]);
-  const sec = String(data.section ?? "").trim();
-  infoRows.push(["Class", (data.className || "-") + (sec ? " - " + sec : "")]);
+  infoRows.push(["Class", classText]);
   infoRows.push(["Father Name", data.fatherName || "-"]);
   infoRows.push(["Due Date", fmtDate(data.dueDate)]);
-  // only Collect Fee sends the payment date
   if (data.paidDate) infoRows.push(["Payment Date", fmtDate(data.paidDate)]);
-  if (data.receivedAt) infoRows.push(["Received At", data.receivedAt.replace(/bader/gi, "Badar")]);
+  if (data.receivedAt) infoRows.push(["Received At", campusText(data.receivedAt)]);
   if (data.payMode) infoRows.push(["Payment Mode", data.payMode]);
+
+  const cellPad = big ? "0.2rem 0.4rem" : undefined;
 
   return (
     <>
@@ -165,15 +200,25 @@ export default function ChallanSheet({ data, copies = 3, hideRoll = false }: { d
           body * { visibility: hidden !important; }
           #challan-print, #challan-print * { visibility: visible !important; }
           #challan-print { position: absolute; left: 0; top: 0; width: 100%; }
+          #challan-print.big { gap: 6mm; }
+          #challan-print.big .ch-copy { min-height: ${BIG_HEIGHT_MM}mm; }
           * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
         }
       `}</style>
 
-      <div id="challan-print" className="grid gap-4" style={{ gridTemplateColumns: `repeat(${copies}, minmax(0, 1fr))` }}>
+      <div id="challan-print" className={"grid gap-4" + (big ? " big" : "")} style={{ gridTemplateColumns: `repeat(${copies}, minmax(0, 1fr))` }}>
         {shown.map((c) => (
-          <div key={c.title} className="overflow-hidden rounded-xl bg-white" style={{ border: `2px solid ${c.border}` }}>
-            <div className="px-3 py-2 text-sm font-semibold text-navy" style={{ background: c.bg }}>{c.title}</div>
-            <div className="p-3">
+          <div key={c.title} className="ch-copy flex flex-col overflow-hidden rounded-xl bg-white" style={{ border: `2px solid ${c.border}`, breakInside: "avoid" }}>
+            <div className="flex items-center justify-between gap-2 px-3 py-2 font-semibold text-navy" style={{ ...fs(0.875), background: c.bg }}>
+              <span>{c.title}</span>
+              {data.tokenNo ? (
+                <span className="rounded-md border border-navy bg-white px-2 font-extrabold" style={fs(1.1)}>
+                  Token # {data.tokenNo}
+                  {data.tokenTime ? <span className="ml-2 font-semibold" style={fs(0.7)}>{tokenTimeText(data.tokenTime)}</span> : null}
+                </span>
+              ) : null}
+            </div>
+            <div className={"p-3 " + (big ? "flex flex-1 flex-col justify-between" : "")}>
               <div className="border-b border-slate-200 pb-2">
                 <div className="flex items-center gap-3">
                   {logoOk ? (
@@ -181,23 +226,21 @@ export default function ChallanSheet({ data, copies = 3, hideRoll = false }: { d
                     <img
                       src={LOGO_SRC}
                       alt="Muslim Model High School"
-                      className="size-14 shrink-0 rounded-full object-contain"
+                      className="shrink-0 rounded-full object-contain"
+                      style={{ width: 56 * (big ? 1.2 : 1), height: 56 * (big ? 1.2 : 1) }}
                       onError={() => setLogoOk(false)}
                     />
                   ) : (
                     <div className="grid size-14 shrink-0 place-items-center rounded-full bg-blue-100 text-xs font-bold text-brand">MMHS</div>
                   )}
                   <div>
-                    <b className="block text-sm text-navy">{school.school_name}</b>
-                    {data.campusLabel && <i className="block text-[0.7rem] text-brand">{data.campusLabel.replace(/bader/gi, "Badar")}</i>}
-                    {school.tagline && <i className="block text-[0.65rem] text-brand">{school.tagline}</i>}
+                    <b className="block text-navy" style={fs(0.875)}>{school.school_name}</b>
+                    {data.campusLabel && <i className="block text-brand" style={fs(0.7)}>{campusText(data.campusLabel)}</i>}
+                    {school.tagline && <i className="block text-brand" style={fs(0.65)}>{school.tagline}</i>}
                   </div>
                 </div>
                 {/* the three campuses with their phone numbers, in one line */}
-                <p
-                  className="mt-1.5 text-center leading-tight text-slate-600"
-                  style={{ fontSize: copies >= 3 ? "0.5rem" : "0.6rem" }}
-                >
+                <p className="mt-1.5 text-center leading-tight text-slate-600" style={fs(copies >= 3 ? 0.5 : 0.6)}>
                   <span className="block whitespace-nowrap">
                     {CAMPUS_PHONES.slice(0, 2).map((p) => `${p.name}: ${p.phone}`).join(" | ")}
                   </span>
@@ -207,39 +250,62 @@ export default function ChallanSheet({ data, copies = 3, hideRoll = false }: { d
                 </p>
               </div>
 
-              <h4 className="my-2 text-center text-base font-bold text-navy">FEE CHALLAN</h4>
-              <table className="w-full text-[0.72rem] text-navy">
-                <tbody>
-                  {infoRows.map(([k, v]) => (
-                    <tr key={k}>
-                      <td className="w-24 py-0.5">{k}</td>
-                      <td className="w-3">:</td>
-                      <td>{v}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+              <h4 className="my-2 text-center font-bold text-navy" style={fs(1)}>FEE CHALLAN</h4>
 
-              <table className="mt-2 w-full border border-blue-300 text-[0.72rem] text-navy">
+              {big ? (
+                <table className="w-full border-collapse text-navy" style={{ ...fs(0.72), tableLayout: "fixed" }}>
+                  <colgroup>
+                    <col style={{ width: "20%" }} />
+                    <col style={{ width: "30%" }} />
+                    <col style={{ width: "20%" }} />
+                    <col style={{ width: "30%" }} />
+                  </colgroup>
+                  <tbody>
+                    {pairs.map((p, i) => (
+                      <tr key={i}>
+                        <td className="border border-blue-200 bg-blue-50 font-semibold" style={{ padding: cellPad }}>{p[0]}</td>
+                        <td className="border border-blue-200 font-medium" style={{ padding: cellPad, wordBreak: "break-word" }}>{p[1]}</td>
+                        <td className="border border-blue-200 bg-blue-50 font-semibold" style={{ padding: cellPad }}>{p[2]}</td>
+                        <td className="border border-blue-200 font-medium" style={{ padding: cellPad, wordBreak: "break-word" }}>{p[3]}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              ) : (
+                <table className="w-full text-[0.72rem] text-navy">
+                  <tbody>
+                    {infoRows.map(([kk, v]) => (
+                      <tr key={kk}>
+                        <td className="w-24 py-0.5">{kk}</td>
+                        <td className="w-3">:</td>
+                        <td>{v}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+
+              {/* the fee: bigger on the big slip */}
+              <table className="mt-2 w-full border border-blue-300 text-navy" style={fs(0.72)}>
                 <thead>
                   <tr className="bg-blue-100">
-                    <th className="w-10 border border-blue-300 px-1 py-0.5 text-left font-semibold">S.No.</th>
-                    <th className="border border-blue-300 px-1 py-0.5 text-left font-semibold">Fee Head</th>
-                    <th className="border border-blue-300 px-1 py-0.5 text-right font-semibold">Amount (Rs.)</th>
+                    <th className="w-10 border border-blue-300 px-1 text-left font-semibold" style={{ paddingTop: big ? 5 : 2, paddingBottom: big ? 5 : 2 }}>S.No.</th>
+                    <th className="border border-blue-300 px-1 text-left font-semibold" style={{ paddingTop: big ? 5 : 2, paddingBottom: big ? 5 : 2 }}>Fee Head</th>
+                    <th className="border border-blue-300 px-1 text-right font-semibold" style={{ paddingTop: big ? 5 : 2, paddingBottom: big ? 5 : 2 }}>Amount (Rs.)</th>
                   </tr>
                 </thead>
                 <tbody>
                   {data.heads.map((h, i) => (
                     <tr key={h.name}>
-                      <td className="border border-blue-200 px-1 py-0.5 text-center">{i + 1}</td>
-                      <td className="border border-blue-200 px-1 py-0.5">{h.name}</td>
-                      <td className="border border-blue-200 px-1 py-0.5 text-right">{num(h.amount)}</td>
+                      <td className="border border-blue-200 px-1 text-center" style={{ paddingTop: big ? 6 : 2, paddingBottom: big ? 6 : 2 }}>{i + 1}</td>
+                      <td className="border border-blue-200 px-1" style={{ paddingTop: big ? 6 : 2, paddingBottom: big ? 6 : 2 }}>{h.name}</td>
+                      <td className="border border-blue-200 px-1 text-right" style={{ paddingTop: big ? 6 : 2, paddingBottom: big ? 6 : 2 }}>{num(h.amount)}</td>
                     </tr>
                   ))}
-                  <tr className="bg-blue-100 font-semibold">
-                    <td className="border border-blue-300 px-1 py-0.5" />
-                    <td className="border border-blue-300 px-1 py-0.5">{data.balance ? "Amount Received" : "Total Amount"}</td>
-                    <td className="border border-blue-300 px-1 py-0.5 text-right">{num(data.total)}</td>
+                  <tr className="bg-blue-100 font-bold">
+                    <td className="border border-blue-300 px-1" style={{ paddingTop: big ? 6 : 2, paddingBottom: big ? 6 : 2 }} />
+                    <td className="border border-blue-300 px-1" style={{ paddingTop: big ? 6 : 2, paddingBottom: big ? 6 : 2 }}>{data.balance ? "Amount Received" : "Total Amount"}</td>
+                    <td className="border border-blue-300 px-1 text-right" style={{ paddingTop: big ? 6 : 2, paddingBottom: big ? 6 : 2 }}>{num(data.total)}</td>
                   </tr>
                   {data.balance ? (
                     <tr className="bg-amber-50 font-semibold text-amber-800">
@@ -250,9 +316,9 @@ export default function ChallanSheet({ data, copies = 3, hideRoll = false }: { d
                   ) : null}
                 </tbody>
               </table>
-              <p className="mt-1 text-center text-[0.62rem] text-navy">({inWords(data.total)})</p>
+              <p className="mt-1 text-center text-navy" style={fs(0.62)}>({inWords(data.total)})</p>
               {data.adjustment && (
-                <div className="mt-1 text-center text-[0.58rem] leading-tight text-slate-600">
+                <div className="mt-1 text-center leading-tight text-slate-600" style={fs(0.58)}>
                   <div>
                     Student&apos;s fee: Rs {num(data.adjustment.original)} | {data.adjustment.payable < data.adjustment.original ? "Reduced" : "Increased"} by Rs {num(Math.abs(data.adjustment.original - data.adjustment.payable))}
                   </div>
@@ -262,42 +328,42 @@ export default function ChallanSheet({ data, copies = 3, hideRoll = false }: { d
               )}
 
               {data.special && (
-                <div className="mt-2 rounded border border-emerald-300 bg-emerald-50 px-2 py-1 text-center text-[0.68rem] font-semibold text-emerald-700">
+                <div className="mt-2 rounded border border-emerald-300 bg-emerald-50 px-2 py-1 text-center font-semibold text-emerald-700" style={fs(0.68)}>
                   Special Category Student ({data.special.category}) - Concession Rs {num(data.special.concession)}
-                  <div className="text-[0.58rem] font-normal">The concession is already adjusted in the fees above.</div>
+                  <div className="font-normal" style={fs(0.58)}>The concession is already adjusted in the fees above.</div>
                 </div>
               )}
 
               <div className="mt-2 flex flex-col items-center">
-                <Barcode value={data.no} />
-                <b className="text-[0.7rem] text-navy">{data.no}</b>
+                <Barcode value={data.no} scale={big ? 1.1 : 1} />
+                <b className="text-navy" style={fs(0.7)}>{data.no}</b>
               </div>
 
               {/* the JazzCash / Raast ID of every campus */}
-              <div className="mt-2 grid rounded border border-slate-300 text-center text-black" style={{ gridTemplateColumns: `repeat(${CAMPUS_CONTACTS.length}, 1fr)`, fontSize: copies >= 3 ? "0.5rem" : "0.58rem", lineHeight: 1.25 }}>
-                {CAMPUS_CONTACTS.map((k, i) => (
-                  <div key={k.name} className={"px-1 py-0.5 " + (i ? "border-l border-slate-300" : "")}>
-                    <div><b>{k.name}:</b> {k.phone}</div>
-                    <div>{[k.method, k.person].filter(Boolean).join(" - ")}</div>
+              <div className="mt-2 grid rounded border border-slate-300 text-center text-black" style={{ gridTemplateColumns: `repeat(${CAMPUS_CONTACTS.length}, 1fr)`, ...fs(copies >= 3 ? 0.5 : 0.58), lineHeight: 1.25 }}>
+                {CAMPUS_CONTACTS.map((kc, i) => (
+                  <div key={kc.name} className={"px-1 py-0.5 " + (i ? "border-l border-slate-300" : "")}>
+                    <div><b>{kc.name}:</b> {kc.phone}</div>
+                    <div>{[kc.method, kc.person].filter(Boolean).join(" - ")}</div>
                   </div>
                 ))}
               </div>
 
               <div className="mt-2 flex items-end justify-between gap-3">
-                <div className="text-[0.6rem] text-navy">
+                <div className="text-navy" style={fs(0.6)}>
                   <b>{c.head}</b>
                   <ul className="mt-0.5 list-disc pl-3 text-brand">
                     {c.notes.map((n) => <li key={n}>{n}</li>)}
                   </ul>
                 </div>
-                <div className="shrink-0 border-t border-slate-500 pt-0.5 text-center text-[0.6rem] italic text-navy" style={{ width: 90 }}>
+                <div className="shrink-0 border-t border-slate-500 pt-0.5 text-center italic text-navy" style={{ ...fs(0.6), width: 90 * (big ? 1.3 : 1) }}>
                   Authorized Signature
                 </div>
               </div>
 
               {/* Remarks written on the application, printed at the very bottom of every copy */}
               {remarks && (
-                <div className="mt-2 rounded border border-slate-400 px-2 py-1 text-[0.65rem] leading-tight text-navy">
+                <div className="mt-2 rounded border border-slate-400 px-2 py-1 leading-tight text-navy" style={fs(0.65)}>
                   <b>Remarks:</b> <span className="whitespace-pre-line">{remarks}</span>
                 </div>
               )}

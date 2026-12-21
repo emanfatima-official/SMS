@@ -7,6 +7,7 @@ import { ArrowLeft, Wallet, Lock, Check, X } from "lucide-react";
 import { campuses } from "@/components/campusData";
 import { supabase } from "@/components/supabaseClient";
 import { useProfile } from "@/components/profileContext";
+import { OWNERS, ownerOfCampus } from "@/components/owners";
 
 const campusList = campuses.filter((c) => !/^\s*all\b/i.test(c.name));
 
@@ -49,13 +50,14 @@ function fmtDate(s: string) {
 export default function OwnerWithdrawals() {
   const { profile, isAdmin, campus: myCampus } = useProfile();
 
+  const seeAll = isAdmin || !myCampus;
   const [rows, setRows] = useState<Row[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
 
   // null = nothing picked yet: the admin starts on All Campuses, a campus user on their own campus
   const [campusSel, setCampusSel] = useState<string | null>(null);
-  const campus = campusSel ?? (isAdmin ? "" : myCampus);
+  const campus = campusSel ?? (seeAll ? "" : myCampus);
 
   const [form, setForm] = useState({ date: toISO(new Date()), campus: "", amount: "", note: "" });
 
@@ -71,12 +73,12 @@ export default function OwnerWithdrawals() {
   }
 
   useEffect(() => {
-    if (!isAdmin && !myCampus) return;
+    if (!profile) return;
     load();
     const t = setInterval(load, 15000);
     return () => clearInterval(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isAdmin, myCampus]);
+  }, [profile, isAdmin, myCampus]);
 
   const visible = rows.filter((r) => !campus || sameText(r.campus, campus));
   const monthKey = toISO(new Date()).slice(0, 7);
@@ -87,7 +89,7 @@ export default function OwnerWithdrawals() {
 
   async function submit() {
     // a campus user can only write entries for their own campus
-    const saveCampus = isAdmin ? form.campus : myCampus;
+    const saveCampus = seeAll ? form.campus : myCampus;
     const amount = Number(form.amount);
     if (!saveCampus) return alert("Please select a campus.");
     if (!form.date) return alert("Please choose a date.");
@@ -141,6 +143,19 @@ export default function OwnerWithdrawals() {
         </select>
       </section>
 
+      <section className="grid grid-cols-2 gap-3">
+        {OWNERS.map((o) => {
+          const mine = approved.filter((r) => ownerOfCampus(r.campus)?.key === o.key);
+          return (
+            <div key={o.key} className={card}>
+              <div className="text-xs text-slate-700">{o.name} ({o.campuses.join(" + ")}) - taken in total (approved)</div>
+              <div className="text-xl font-bold text-navy">{loading ? "-" : money(mine.reduce((s, r) => s + r.amount, 0))}</div>
+              <div className="text-[0.65rem] text-slate-700">This month: {loading ? "-" : money(mine.filter((r) => String(r.withdraw_date).slice(0, 7) === monthKey).reduce((s, r) => s + r.amount, 0))}</div>
+            </div>
+          );
+        })}
+      </section>
+
       <section className="grid grid-cols-3 gap-3">
         <div className={card}>
           <div className="text-xs text-slate-700">Taken this month (approved)</div>
@@ -165,9 +180,9 @@ export default function OwnerWithdrawals() {
           </div>
           <div>
             <label className={label}>Campus *</label>
-            <select className={field} value={isAdmin ? form.campus : myCampus} disabled={!isAdmin} onChange={(e) => setForm({ ...form, campus: e.target.value })}>
-              {isAdmin && <option value="">Select campus</option>}
-              {(isAdmin ? campusList : campusList.filter((c) => sameText(c.name, myCampus))).map((c) => (
+            <select className={field} value={seeAll ? form.campus : myCampus} disabled={!seeAll} onChange={(e) => setForm({ ...form, campus: e.target.value })}>
+              {seeAll && <option value="">Select campus</option>}
+              {(seeAll ? campusList : campusList.filter((c) => sameText(c.name, myCampus))).map((c) => (
                 <option key={c.name} value={c.name}>{c.name}</option>
               ))}
             </select>
@@ -194,18 +209,19 @@ export default function OwnerWithdrawals() {
         <table className="w-full text-left text-xs">
           <thead className="bg-blue-50">
             <tr>
-              {["Date", "Campus", "Amount", "Note", "Written by", "Status", "Action"].map((h) => (
+              {["Date", "Campus", "Owner", "Amount", "Note", "Written by", "Status", "Action"].map((h) => (
                 <th key={h} className="p-2 font-semibold text-navy">{h}</th>
               ))}
             </tr>
           </thead>
           <tbody>
-            {loading && <tr><td colSpan={7} className="p-4 text-center text-slate-700">Loading...</td></tr>}
-            {!loading && visible.length === 0 && <tr><td colSpan={7} className="p-4 text-center text-slate-700">No entries yet.</td></tr>}
+            {loading && <tr><td colSpan={8} className="p-4 text-center text-slate-700">Loading...</td></tr>}
+            {!loading && visible.length === 0 && <tr><td colSpan={8} className="p-4 text-center text-slate-700">No entries yet.</td></tr>}
             {visible.map((r) => (
               <tr key={r.id} className="border-b border-slate-100">
                 <td className="p-2">{fmtDate(r.withdraw_date)}</td>
                 <td className="p-2">{r.campus}</td>
+                <td className="p-2">{ownerOfCampus(r.campus)?.name || "-"}</td>
                 <td className="p-2 font-medium text-navy">{money(r.amount)}</td>
                 <td className="p-2">{r.note || "-"}</td>
                 <td className="p-2">{r.requested_by || "-"}</td>

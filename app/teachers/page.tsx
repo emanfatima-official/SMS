@@ -140,6 +140,8 @@ const emptyForm = { name: "", empId: "", gender: "Male", designation: "", subjec
 export default function TeacherDashboard() {
   // the admin sees every campus, a campus user sees only their own campus
   const { profile, isAdmin, campus: myCampus, ownsCampus } = useProfile();
+  // the admin and the All-Campuses account may choose any campus
+  const seeAll = isAdmin || (!!profile && (!myCampus || /^all\b/i.test(myCampus)));
 
   const [rows, setRows] = useState<Row[]>([]);
   const [staffRows, setStaffRows] = useState<Row[]>([]);
@@ -293,7 +295,7 @@ export default function TeacherDashboard() {
   async function saveTeacher() {
     if (!form.name.trim()) return alert("Teacher name is required.");
     // a campus user can only save teachers into their own campus
-    const saveCampus = isAdmin ? form.campus : myCampus;
+    const saveCampus = seeAll ? form.campus : myCampus;
     if (!saveCampus) return alert("Please select a campus.");
     if (!ownsCampus(saveCampus))return alert("You can only save teachers into your own campus.");
     setBusy(true);
@@ -309,11 +311,12 @@ export default function TeacherDashboard() {
           status: form.status,
           campus: saveCampus,
         };
-    const { error } = editingId
-      ? await supabase.from(isStaffEdit ? "staff" : "teachers").update(payload).eq("id", realId(editingId))
-      : await supabase.from("teachers").insert(payload);
+    const { data: saved, error } = editingId
+      ? await supabase.from(isStaffEdit ? "staff" : "teachers").update(payload).eq("id", realId(editingId)).select("id")
+      : await supabase.from("teachers").insert(payload).select("id");
     setBusy(false);
     if (error) return alert("Could not save: " + error.message);
+    if (!saved || saved.length === 0) return alert("Not saved: the database did not allow this change (permission / RLS).");
     setModal(null);
     loadData();
   }
@@ -377,7 +380,7 @@ export default function TeacherDashboard() {
         continue;
       }
       // a campus user can only import teachers into their own campus
-      const c = isAdmin ? campuses.find((x) => sameText(x.name, cell(iCampus)))?.name || campus : myCampus;
+      const c = seeAll ? campuses.find((x) => sameText(x.name, cell(iCampus)))?.name || campus : myCampus;
       if (!c) {
         noCampus++;
         continue;
@@ -761,11 +764,11 @@ export default function TeacherDashboard() {
               <label className="mb-1 block font-medium text-navy">Campus *</label>
               <select
                 className={field + " w-full"}
-                value={isAdmin ? form.campus : myCampus}
-                disabled={!isAdmin}
+                value={seeAll ? form.campus : myCampus}
+                disabled={!seeAll}
                 onChange={(e) => setForm({ ...form, campus: e.target.value })}
               >
-                {isAdmin && <option value="">Select campus</option>}
+                {seeAll && <option value="">Select campus</option>}
                 {campusChoices.map((c) => <option key={c.name} value={c.name}>{c.name}</option>)}
               </select>
             </div>
