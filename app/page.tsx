@@ -3,7 +3,7 @@
 
 import { useState, useEffect, useMemo } from "react";
 import Link from "next/link";
-import { Bell, Building2, Calendar, ChevronDown, Zap, FileText, User, Users, Wallet, Receipt, Lock, X, Search, PlusCircle, Printer } from "lucide-react";
+import { Bell, Building2, Calendar, ChevronDown, Zap, FileText, User, Users, Wallet, Receipt, Lock, X, Search, PlusCircle, Printer, Scale } from "lucide-react";
 import { campuses } from "@/components/campusData";
 import { supabase } from "@/components/supabaseClient";
 import { GRADES, normGrade } from "@/components/gradeData";
@@ -318,6 +318,8 @@ export default function Dashboard() {
   // the range of the Fee Collection box and of the Expenses box
   const [colRange, setColRange] = useState("day");
   const [expRange, setExpRange] = useState("day");
+  const [netRange, setNetRange] = useState("month");
+  const [ownerRows, setOwnerRows] = useState<any[]>([]);
   // how many days the two charts show (the days end at the chosen date)
   const [chartDays, setChartDays] = useState("10");
   // the bar of the expenses chart that was clicked (to see which expenses it is made of)
@@ -363,6 +365,13 @@ export default function Dashboard() {
       setFees(f.rows);
       setApps(ap.rows);
       setLedger(le.rows);
+      // money taken by the owner (only Approved entries); if this cannot be read it is counted as 0
+      try {
+        const ow = await fetchAll("owner_withdrawals", "withdraw_date,campus,amount,status", "id");
+        setOwnerRows(ow.error ? [] : ow.rows.filter((r) => norm(r.status) === "approved"));
+      } catch {
+        setOwnerRows([]);
+      }
       setStudents(st.rows);
       setAttendance(a.rows);
       // the time of each receipt; if this table has no time column the times are just not shown
@@ -465,6 +474,21 @@ export default function Dashboard() {
   }));
   const totalExpenses = expenseStats.reduce((t, c) => t + c.amount, 0);
   const maxExpense = Math.max(1, ...expenseStats.map((c) => c.amount));
+
+  // ---------- Cash in Hand and Net Balance (same rules as the Ledger page) ----------
+  // Cash in Hand = all income - all expenses - owner withdrawals (Approved), for the chosen campus, of all time
+  const ledgerOfCampus = ledger.filter(inCampus);
+  const ownerOfCampus = ownerRows.filter(inCampus);
+  const allIncome = ledgerOfCampus.filter((e) => norm(e.type) === "income").reduce((t, e) => t + num(e.amount), 0);
+  const allExpense = ledgerOfCampus.filter(isExpense).reduce((t, e) => t + num(e.amount), 0);
+  const ownerAll = ownerOfCampus.reduce((t, w) => t + num(w.amount), 0);
+  const cashInHand = allIncome - allExpense - ownerAll;
+  // Net Balance = income - expenses - owner withdrawals, only in the range chosen in the box
+  const inNetRange = makeRange(netRange);
+  const netIncome = ledgerOfCampus.filter((e) => norm(e.type) === "income" && inNetRange(e.entry_date)).reduce((t, e) => t + num(e.amount), 0);
+  const netExpense = ledgerOfCampus.filter((e) => isExpense(e) && inNetRange(e.entry_date)).reduce((t, e) => t + num(e.amount), 0);
+  const netOwner = ownerOfCampus.filter((w) => inNetRange(w.withdraw_date)).reduce((t, w) => t + num(w.amount), 0);
+  const netBalance = netIncome - netExpense - netOwner;
 
   // ---------- The two charts: the last days up to the chosen date, one bar for each campus ----------
   const nDays = Number(chartDays) || 10;
@@ -714,8 +738,8 @@ export default function Dashboard() {
   return (
     <main className="flex w-full min-w-0 flex-col gap-3 px-4 pb-4 pt-2">
       {/* One row: welcome on the left, date + campus + bell + profile on the right (wraps on a narrow window) */}
-      <header className="flex flex-wrap items-center justify-between gap-3">
-        <div className="min-w-0 shrink">
+      <header className="flex flex-wrap items-center justify-between gap-3 lg:flex-nowrap">
+        <div className="min-w-0 shrink lg:flex-1">
           <h1 className="text-2xl font-bold leading-tight text-navy">Welcome Back, {profile?.fullName || "Admin"}!</h1>
           <p className="text-xs text-slate-700">Here&apos;s what&apos;s happening at Muslim Model High School Pattoki.</p>
         </div>
@@ -783,6 +807,33 @@ export default function Dashboard() {
 
       {/* The six main boxes (3 rows x 2) on the left, Quick Actions and Recent Activity on the right.
           minmax(0, ...) keeps the three columns in their 1 : 1 : 0.75 shape, whatever is inside them. */}
+      {/* On top: Cash in Hand and Net Balance */}
+      <section className="grid w-full grid-cols-2 gap-3">
+        <div className={clickCard + " flex items-center gap-3"}>
+          <div className="grid size-12 shrink-0 place-items-center rounded-full bg-emerald-100">
+            <Wallet className="size-5 text-emerald-600" />
+          </div>
+          <div>
+            <h3 className="text-xs font-semibold text-navy">Cash in Hand</h3>
+            <div className={"text-2xl font-bold " + (cashInHand < 0 ? "text-red-600" : "text-navy")}>{loading ? "-" : money(cashInHand)}</div>
+            <p className="text-[0.65rem] text-slate-700">All income - expenses - owner withdrawals (all time) - {campus ? campusShort(campus) : "all campuses"}</p>
+          </div>
+        </div>
+        <div className={clickCard + " flex items-center gap-3"}>
+          <div className="grid size-12 shrink-0 place-items-center rounded-full bg-blue-100">
+            <Scale className="size-5 text-brand" />
+          </div>
+          <div className="flex-1">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-xs font-semibold text-navy">Net Balance</h3>
+              {rangeSelect(netRange, setNetRange)}
+            </div>
+            <div className={"text-2xl font-bold " + (netBalance < 0 ? "text-red-600" : "text-navy")}>{loading ? "-" : money(netBalance)}</div>
+            <p className="text-[0.65rem] text-slate-700">Income - expenses - owner withdrawals {rangeText(netRange)} - {campus ? campusShort(campus) : "all campuses"}</p>
+          </div>
+        </div>
+      </section>
+
       <section className="grid w-full grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,0.75fr)] gap-3">
         {/* Row 1, left: Fee Collection of the three campuses */}
         <div className={clickCard + " col-start-1 row-start-1 flex h-full min-w-0 flex-col"}>

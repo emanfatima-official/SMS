@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from "react";
 import Link from "next/link";
-import { ArrowLeft, Search, Building2, Calendar, Lock } from "lucide-react";
+import { ArrowLeft, Search, Building2, Calendar, Lock, Printer } from "lucide-react";
 import { campuses } from "@/components/campusData";
 import { supabase } from "@/components/supabaseClient";
 import { ADMIN_COLLECTED_AT, CollectionFilter, CollectionRow, filterCollections, totalAmount } from "@/components/feeCollection";
@@ -60,6 +60,36 @@ export default function FeeCollections() {
 
   const filtered = filterCollections(rows, f);
   const visible = filtered.slice(0, limit);
+
+  // print the whole filtered list (all rows, not only the ones shown on screen)
+  function printList() {
+    if (filtered.length === 0) return alert("There is nothing to print.");
+    const esc = (v: unknown) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const sub = [
+      f.studentCampus ? "Student's campus: " + f.studentCampus : "",
+      f.collectedCampus ? "Collected at: " + f.collectedCampus : "",
+      f.from ? "From " + f.from : "",
+      f.to ? "To " + f.to : "",
+      f.search ? "Search: " + f.search : "",
+    ].filter(Boolean).join(" | ") || "All records";
+    const body = filtered
+      .map(
+        (r) =>
+          `<tr><td>${esc(fmtDate(r.paid_date))}</td><td>${esc(r.receipt_no || "-")}</td><td>${esc(r.student_name || "-")} ${esc(r.grade || "")}</td><td>${esc(r.student_campus || "-")}</td><td>${esc(r.collected_by_name || "-")}${r.collected_campus ? " (" + esc(r.collected_campus) + ")" : ""}</td><td>${esc(r.fee_heads || "-")}</td><td style="text-align:right">${esc(money(Number(r.amount) || 0))}</td></tr>`
+      )
+      .join("");
+    const html = `<!doctype html><html><head><meta charset="utf-8"><title>Fee Collections</title>
+<style>body{font-family:Arial,sans-serif;font-size:11px;margin:18px;color:#111}h1{font-size:16px;margin:0 0 2px}p{margin:0 0 8px;color:#444}
+table{width:100%;border-collapse:collapse}th,td{border:1px solid #999;padding:4px 6px;text-align:left}th{background:#e8f0fe}tr{page-break-inside:avoid}thead{display:table-header-group}</style></head>
+<body><h1>Fee Collections</h1><p>${esc(sub)}</p>
+<table><thead><tr>${HEADERS.map((h) => `<th>${esc(h)}</th>`).join("")}</tr></thead><tbody>${body}</tbody></table>
+<p style="margin-top:8px"><b>Receipts: ${filtered.length} | Total collected: ${esc(money(totalAmount(filtered)))}</b></p>
+<script>window.onload=function(){window.print();}</script></body></html>`;
+    const w = window.open("", "_blank");
+    if (!w) return alert("Please allow pop-ups to print.");
+    w.document.write(html);
+    w.document.close();
+  }
 
   return (
     <main className="flex flex-col gap-3 p-5">
@@ -126,6 +156,9 @@ export default function FeeCollections() {
         </label>
         <button type="button" className={input + " text-brand hover:bg-blue-50"} onClick={() => setF(emptyFilter)}>
           Clear
+        </button>
+        <button type="button" onClick={printList} className="flex items-center gap-2 rounded-lg bg-brand px-4 py-2 text-xs font-medium text-white hover:opacity-90">
+          <Printer className="size-4" /> Print
         </button>
       </section>
 

@@ -312,6 +312,64 @@ export default function StudentFeeStatus() {
     URL.revokeObjectURL(url);
   }
 
+  // open a print window with a simple table
+  function printTable(title: string, sub: string, head: string[], body: (string | number)[][], totalLine = "") {
+    const esc = (v: unknown) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const html = `<!doctype html><html><head><meta charset="utf-8"><title>${esc(title)}</title>
+<style>body{font-family:Arial,sans-serif;font-size:11px;margin:18px;color:#111}h1{font-size:16px;margin:0 0 2px}p{margin:0 0 8px;color:#444}
+table{width:100%;border-collapse:collapse}th,td{border:1px solid #999;padding:4px 6px;text-align:left}th{background:#e8f0fe}tr{page-break-inside:avoid}thead{display:table-header-group}</style></head>
+<body><h1>${esc(title)}</h1><p>${esc(sub)}</p>
+<table><thead><tr>${head.map((h) => `<th>${esc(h)}</th>`).join("")}</tr></thead>
+<tbody>${body.map((r) => `<tr>${r.map((c) => `<td>${esc(c)}</td>`).join("")}</tr>`).join("")}</tbody></table>
+${totalLine ? `<p style="margin-top:8px"><b>${esc(totalLine)}</b></p>` : ""}
+<script>window.onload=function(){window.print();}</script></body></html>`;
+    const w = window.open("", "_blank");
+    if (!w) return alert("Please allow pop-ups to print.");
+    w.document.write(html);
+    w.document.close();
+  }
+
+  function printReceivedList() {
+    if (rcvRows.length === 0) return alert("There is nothing to print.");
+    printTable(
+      `Fees Received by Month - fee of ${ymLabel(feeMonth)}, received in ${ymLabel(rcvMonth)}`,
+      `${fCampus || "All Campuses"} | ${fClass || "All Classes"} | ${fSection ? "Section " + fSection : "All Sections"}`,
+      ["#", "Student Name", "Father Name", "Class", "Campus", "Fee Type", "Fee Amount", "Paid Amount", "Payment Date", "Status"],
+      rcvRows.map(({ r, s }, i) => [
+        i + 1,
+        s ? nameOf(s) : String(r.student_name || ""),
+        s ? fatherOf(s) : "",
+        (normGrade(s?.grade ?? r.grade) || "") + (s?.section ? " - " + s.section : ""),
+        r.campus || s?.campus || "",
+        paymentTypeLabel(r.fee_type),
+        amountOf(r),
+        paidOf(r),
+        String(r.paid_date || "").slice(0, 10),
+        statusOf(r),
+      ]),
+      `Students: ${rcvStudents} | Total received: ${rcvTotal}`
+    );
+  }
+
+  function printCategoryList() {
+    if (catList.length === 0) return alert("There is nothing to print.");
+    const isFree = cat === "Free";
+    printTable(
+      `Fee Categories - ${cat}`,
+      `${fCampus || "All Campuses"} | ${fClass || "All Classes"} | ${fSection ? "Section " + fSection : "All Sections"}`,
+      isFree
+        ? ["#", "Student Name", "Father Name", "Class", "Campus", "Free Category"]
+        : ["#", "Student Name", "Father Name", "Class", "Campus", "Student Fee", "Fee Structure", ...(cat === "Discounted" ? ["Discount", "Discount Category"] : [])],
+      catList.map((x, i) => {
+        const base = [i + 1, nameOf(x.s), fatherOf(x.s), (normGrade(x.s.grade) || "") + (x.s.section ? " - " + x.s.section : ""), campusLabel(x.s.campus)];
+        if (isFree) return [...base, String(x.s.free_category ?? "")];
+        const m = [...base, x.fee, x.base];
+        return cat === "Discounted" ? [...m, x.base - x.fee, String(x.s.discount_category ?? "")] : m;
+      }),
+      `Total students: ${catList.length}`
+    );
+  }
+
   // save the remark (discount category / free category) of one student
   async function saveRemark(s: any, field: RemarkField) {
     const id = String(s.id);
@@ -786,9 +844,14 @@ const body: (string | number)[][] = list.map(({ st }, i) => [
                   Full Fee = the student pays the Fee Structure fee. Discounted = the student pays less than the Fee Structure fee. Free = free student. Not set = the student fee or the class fee is not set.
                 </p>
               </div>
+              <div className="flex shrink-0 gap-2">
               <button type="button" onClick={downloadCategoryList} className="flex shrink-0 items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs text-navy hover:bg-blue-50">
                 <Download className="size-4 text-brand" /> Download List
               </button>
+              <button type="button" onClick={printCategoryList} className="flex shrink-0 items-center gap-2 rounded-lg bg-brand px-4 py-2 text-xs font-medium text-white hover:opacity-90">
+                <Printer className="size-4" /> Print
+              </button>
+              </div>
             </div>
             <div className="grid grid-cols-4 gap-3">
               {CATEGORIES.map((c) => (
@@ -851,6 +914,7 @@ const body: (string | number)[][] = list.map(({ st }, i) => [
                   Choose the month the fee belongs to and the month the money was received. For example: the September fees that were received in December.
                 </p>
               </div>
+              <div className="flex shrink-0 gap-2">
               <button
                 type="button"
                 onClick={downloadReceivedList}
@@ -859,6 +923,15 @@ const body: (string | number)[][] = list.map(({ st }, i) => [
               >
                 <Download className="size-4 text-brand" /> Download List
               </button>
+              <button
+                type="button"
+                onClick={printReceivedList}
+                disabled={rcvRows.length === 0}
+                className="flex shrink-0 items-center gap-2 rounded-lg bg-brand px-4 py-2 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
+              >
+                <Printer className="size-4" /> Print
+              </button>
+              </div>
             </div>
             <div className="grid grid-cols-3 gap-3">
               <div className={box}>

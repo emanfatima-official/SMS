@@ -119,10 +119,10 @@ function when(iso: string) {
   return d.toLocaleDateString("en-GB", { day: "2-digit", month: "short" }) + ", " + d.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" });
 }
 
-function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+function Modal({ title, onClose, children, wide }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
   return (
     <div className="fixed inset-0 z-50 grid place-items-center bg-black/40 p-4">
-      <div className="max-h-[85vh] w-full max-w-lg overflow-y-auto rounded-xl bg-white p-4 shadow-xl">
+      <div className={"max-h-[88vh] w-full overflow-y-auto rounded-xl bg-white p-4 shadow-xl " + (wide ? "max-w-4xl" : "max-w-lg")}>
         <div className="mb-3 flex items-center">
           <h3 className="mr-auto text-sm font-semibold text-navy">{title}</h3>
           <button type="button" onClick={onClose} aria-label="Close">
@@ -135,7 +135,97 @@ function Modal({ title, onClose, children }: { title: string; onClose: () => voi
   );
 }
 
-const emptyForm = { name: "", empId: "", gender: "Male", designation: "", subject: "", status: "Active", campus: "" };
+// the fields of the Edit window: the same fields as the Add Teacher and Add Supporting Staff pages
+type EField = { key: string; label: string; type?: "text" | "date" | "select" | "number"; req?: boolean; options?: string[]; span?: number };
+const campusNames = campuses.map((c) => c.name);
+
+const TEACHER_SECTIONS: { title: string; fields: EField[] }[] = [
+  {
+    title: "Personal Information",
+    fields: [
+      { key: "name", label: "Full Name", req: true },
+      { key: "father_name", label: "Father / Husband Name", req: true },
+      { key: "date_of_birth", label: "Date of Birth", type: "date", req: true },
+      { key: "gender", label: "Gender", type: "select", req: true, options: ["Male", "Female"] },
+      { key: "religion", label: "Religion", type: "select", options: ["Islam", "Christianity", "Hinduism", "Other"] },
+      { key: "cnic", label: "CNIC No.", req: true },
+      { key: "phone", label: "Phone Number", req: true },
+      { key: "email", label: "Email Address" },
+      { key: "marital_status", label: "Marital Status", type: "select", options: ["Single", "Married", "Other"] },
+    ],
+  },
+  {
+    title: "Professional Information",
+    fields: [
+      { key: "employee_id", label: "Employee ID" },
+      { key: "designation", label: "Designation", type: "select", req: true, options: ["Principal", "Vice Principal", "Senior Teacher", "Teacher", "Junior Teacher"] },
+      { key: "department", label: "Department", type: "select", req: true, options: ["Science", "Arts", "General", "Computer", "Languages"] },
+      { key: "subject", label: "Subjects", req: true },
+      { key: "assigned_classes", label: "Assigned Classes" },
+      { key: "class_teacher_of", label: "Class Teacher Of" },
+      { key: "qualification", label: "Highest Qualification", req: true },
+      { key: "experience_years", label: "Experience (Years)", type: "number" },
+      { key: "joining_date", label: "Joining Date", type: "date", req: true },
+      { key: "employment_type", label: "Employment Type", type: "select", req: true, options: ["Full-time", "Part-time"] },
+      { key: "salary", label: "Monthly Salary (PKR)", type: "number", req: true },
+      { key: "previous_institute", label: "Previous Institute" },
+    ],
+  },
+  {
+    title: "Additional Information",
+    fields: [
+      { key: "campus", label: "Campus", type: "select", req: true, options: campusNames },
+      { key: "status", label: "Status", type: "select", options: STATUSES },
+      { key: "emergency_contact", label: "Emergency Contact" },
+      { key: "address", label: "Residential Address", span: 3 },
+    ],
+  },
+];
+
+const STAFF_ROLES = ["Clerk", "Peon", "Guard", "Driver", "Cleaner", "Gardener", "Lab Attendant", "Other"];
+const STAFF_SECTIONS: { title: string; fields: EField[] }[] = [
+  {
+    title: "Personal Information",
+    fields: [
+      { key: "name", label: "Full Name", req: true },
+      { key: "father_name", label: "Father / Husband Name" },
+      { key: "gender", label: "Gender", type: "select", req: true, options: ["Male", "Female"] },
+      { key: "cnic", label: "CNIC No." },
+      { key: "phone", label: "Phone Number", req: true },
+    ],
+  },
+  {
+    title: "Job Information",
+    fields: [
+      { key: "designation", label: "Role / Designation", type: "select", req: true, options: STAFF_ROLES },
+      { key: "joining_date", label: "Joining Date", type: "date" },
+      { key: "employment_type", label: "Employment Type", type: "select", options: ["Full Time", "Part Time", "Contract", "Daily Wages"] },
+      { key: "salary", label: "Monthly Salary (PKR)", type: "number", req: true },
+      { key: "campus", label: "Campus", type: "select", req: true, options: campusNames },
+      { key: "status", label: "Status", type: "select", options: STATUSES },
+    ],
+  },
+  {
+    title: "Additional Information",
+    fields: [
+      { key: "address", label: "Residential Address" },
+      { key: "emergency_contact", label: "Emergency Contact" },
+    ],
+  },
+];
+
+// CNIC: 35103-5432123-4 and phone: 0306-4430079, written the same way as on the Add pages
+const formatCnic = (v: string) => {
+  const d = v.replace(/\D/g, "").slice(0, 13);
+  if (d.length <= 5) return d;
+  if (d.length <= 12) return d.slice(0, 5) + "-" + d.slice(5);
+  return d.slice(0, 5) + "-" + d.slice(5, 12) + "-" + d.slice(12);
+};
+const formatPhone = (v: string) => {
+  const d = v.replace(/\D/g, "").slice(0, 11);
+  return d.length <= 4 ? d : d.slice(0, 4) + "-" + d.slice(4);
+};
+const formatters: Record<string, (v: string) => string> = { cnic: formatCnic, phone: formatPhone, emergency_contact: formatPhone };
 
 export default function TeacherDashboard() {
   // the admin sees every campus, a campus user sees only their own campus
@@ -164,7 +254,9 @@ export default function TeacherDashboard() {
   const [modal, setModal] = useState<null | "view" | "form">(null);
   const [active, setActive] = useState<Teacher | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [form, setForm] = useState(emptyForm);
+  const [form, setForm] = useState<Record<string, string>>({});
+  // the list is shown separately: teachers and supporting staff
+  const [listTab, setListTab] = useState<"Teacher" | "Staff">("Teacher");
   const [busy, setBusy] = useState(false);
 
   async function loadData() {
@@ -192,7 +284,7 @@ export default function TeacherDashboard() {
 
   useEffect(() => {
     setPage(1);
-  }, [campus, gender, fromDate, toDate, search, perPage]);
+  }, [campus, gender, fromDate, toDate, search, perPage, listTab]);
 
   // ---------- Detect real column names ----------
   const sample = rows[0];
@@ -264,7 +356,11 @@ export default function TeacherDashboard() {
 
   // ---------- List ----------
   const q = search.trim().toLowerCase();
-  const filtered = allPeople.filter((t) => !q || [t.name, t.empId, t.designation, t.subject].some((v) => v.toLowerCase().includes(q)));
+  const teacherCount = allPeople.filter((t) => t.kind === "Teacher").length;
+  const staffCount = allPeople.filter((t) => t.kind === "Staff").length;
+  const filtered = allPeople.filter(
+    (t) => t.kind === listTab && (!q || [t.name, t.empId, t.designation, t.subject, String(t.raw.phone ?? "")].some((v) => v.toLowerCase().includes(q)))
+  );
   const totalPages = Math.max(1, Math.ceil(filtered.length / perPage));
   const currentPage = Math.min(page, totalPages);
   const pageRows = filtered.slice((currentPage - 1) * perPage, currentPage * perPage);
@@ -277,14 +373,25 @@ export default function TeacherDashboard() {
   // ---------- Actions ----------
   function openAdd() {
     setEditingId(null);
-    setForm({ ...emptyForm, campus: campus || "" });
+    setForm({ campus: campus || "", status: "Active" });
     setModal("form");
   }
   function openEdit(t: Teacher) {
-        if (!ownsCampus(t.campus))return alert("You can only edit teachers from your own campus.");
+    if (!ownsCampus(t.campus)) return alert("You can only edit teachers from your own campus.");
     setMenuId(null);
+    const sections = t.kind === "Staff" ? STAFF_SECTIONS : TEACHER_SECTIONS;
+    const next: Record<string, string> = {};
+    sections.forEach((sec) =>
+      sec.fields.forEach((f) => {
+        const v = t.raw[f.key];
+        next[f.key] = v === null || v === undefined ? "" : f.type === "date" ? String(v).slice(0, 10) : String(v);
+      })
+    );
+    next.gender = normGender(t.raw.gender) || next.gender;
+    next.campus = t.campus;
+    next.status = t.status || "Active";
     setEditingId(t.id);
-    setForm({ name: t.name, empId: t.empId, gender: t.gender || "Male", designation: t.designation, subject: t.subject, status: t.status, campus: t.campus });
+    setForm(next);
     setModal("form");
   }
   function openView(t: Teacher) {
@@ -293,26 +400,38 @@ export default function TeacherDashboard() {
   }
 
   async function saveTeacher() {
-    if (!form.name.trim()) return alert("Teacher name is required.");
+    const isStaffEdit = !!editingId && editingId.startsWith("staff-");
+    const sections = isStaffEdit ? STAFF_SECTIONS : TEACHER_SECTIONS;
+    const fields = sections.flatMap((x) => x.fields);
+    const val = (k: string) => String(form[k] ?? "").trim();
+    if (!val("name")) return alert("Name is required.");
     // a campus user can only save teachers into their own campus
     const saveCampus = seeAll ? form.campus : myCampus;
     if (!saveCampus) return alert("Please select a campus.");
-    if (!ownsCampus(saveCampus))return alert("You can only save teachers into your own campus.");
+    if (!ownsCampus(saveCampus)) return alert("You can only save teachers into your own campus.");
+    // the numbers must be written the same way as on the Add pages
+    const digits = (k: string) => val(k).replace(/\D/g, "").length;
+    if (val("cnic") && digits("cnic") !== 13) return alert("CNIC must have 13 digits (e.g. 00000-0000000-0).");
+    if (val("phone") && digits("phone") !== 11) return alert("Phone number must have 11 digits (e.g. 0000-0000000).");
+    if (val("emergency_contact") && digits("emergency_contact") !== 11) return alert("Emergency contact must have 11 digits (e.g. 0000-0000000).");
+    // the required fields of the Add page: an old record may not have them all, so the user can still save
+    const missing = fields.filter((f) => f.req && !(f.key === "campus" ? saveCampus : val(f.key)));
+    if (missing.length > 0 && !confirm("These required fields are empty: " + missing.map((m) => m.label).join(", ") + ".\n\nSave anyway?")) return;
+
+    const payload: Row = {};
+    fields.forEach((f) => {
+      if (f.key === "campus") return;
+      const v = val(f.key);
+      payload[f.key] = f.type === "number" ? Number(v) || 0 : f.type === "date" ? v || null : v;
+    });
+    payload.campus = saveCampus;
+    payload.status = val("status") || "Active";
+    if (!isStaffEdit && !payload.employee_id) payload.employee_id = "T-" + String(Date.now()).slice(-6);
+
     setBusy(true);
-    const isStaffEdit = !!editingId && editingId.startsWith("staff-");
-    const payload: Row = isStaffEdit
-      ? { name: form.name.trim(), gender: form.gender, designation: form.designation.trim(), status: form.status, campus: saveCampus }
-      : {
-          [nameKey]: form.name.trim(),
-          [empKey]: form.empId.trim(),
-          gender: form.gender,
-          [designationKey]: form.designation.trim(),
-          [subjectKey]: form.subject.trim(),
-          status: form.status,
-          campus: saveCampus,
-        };
+    const table = isStaffEdit ? "staff" : "teachers";
     const { data: saved, error } = editingId
-      ? await supabase.from(isStaffEdit ? "staff" : "teachers").update(payload).eq("id", realId(editingId)).select("id")
+      ? await supabase.from(table).update(payload).eq("id", realId(editingId)).select("id")
       : await supabase.from("teachers").insert(payload).select("id");
     setBusy(false);
     if (error) return alert("Could not save: " + error.message);
@@ -408,21 +527,28 @@ export default function TeacherDashboard() {
     loadData();
   }
   function exportCSV() {
-    if (filtered.length === 0) return alert("There are no teachers to export.");
+    if (filtered.length === 0) return alert("There is nothing to export.");
     const esc = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
-       const header = ["Type", "Name", "Employee ID", "Gender", "Designation", "Subject", "Status", "Campus"];
-    const lines = filtered.map((t) => [t.kind, t.name, t.empId, t.gender, t.designation, t.subject, t.status, t.campus].map(esc).join(","));
+    const isStaffList = listTab === "Staff";
+    const header = isStaffList
+      ? ["Name", "Gender", "Designation", "Phone", "Employment Type", "Status", "Campus"]
+      : ["Name", "Employee ID", "Gender", "Designation", "Subject", "Status", "Campus"];
+    const lines = filtered.map((t) =>
+      (isStaffList
+        ? [t.name, t.gender, t.designation, t.raw.phone, t.raw.employment_type, t.status, t.campus]
+        : [t.name, t.empId, t.gender, t.designation, t.subject, t.status, t.campus]
+      ).map(esc).join(",")
+    );
     const blob = new Blob(["\uFEFF" + [header.map(esc).join(","), ...lines].join("\n")], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = "teachers.csv";
+    a.download = isStaffList ? "staff.csv" : "teachers.csv";
     a.click();
     URL.revokeObjectURL(url);
   }
 
   const show = (n: number) => (loading ? "-" : n.toLocaleString());
-    const editingStaff = !!editingId && editingId.startsWith("staff-");
 
   const statCards = [
     { title: "Total Teachers", value: show(total), sub: "", icon: Users, bg: "bg-blue-100", color: "text-slate-700", tc: "text-navy" },
@@ -610,24 +736,52 @@ export default function TeacherDashboard() {
           </div>
         </div>
 
-        {/* Teachers list */}
+        {/* Teachers list and Supporting staff list (shown separately) */}
         <div className={card + " col-span-full"}>
           <div className="mb-2 flex items-center gap-3">
-            <h3 className="mr-auto flex items-center gap-2 text-sm font-semibold text-navy"><List className="size-4 text-slate-700" /> Teachers List</h3>
+            <div className="mr-auto flex items-center gap-2">
+              {([
+                ["Teacher", "Teachers List", teacherCount],
+                ["Staff", "Supporting Staff List", staffCount],
+              ] as const).map(([k, label, n]) => (
+                <button
+                  key={k}
+                  type="button"
+                  onClick={() => { setListTab(k); setMenuId(null); }}
+                  className={
+                    "flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold " +
+                    (listTab === k ? "bg-brand text-white" : "border border-slate-300 bg-white text-navy hover:bg-blue-50")
+                  }
+                >
+                  {k === "Teacher" ? <List className="size-4" /> : <Users className="size-4" />} {label}
+                  <span className={"rounded-full px-2 py-0.5 text-[0.65rem] " + (listTab === k ? "bg-white/25" : "bg-slate-100")}>{loading ? "-" : n}</span>
+                </button>
+              ))}
+            </div>
             <div className={field + " flex w-72 items-center gap-2"}>
               <Search className="size-3.5 text-slate-700" />
-              <input className="w-full bg-transparent text-[0.7rem] outline-none" placeholder="Search by Name, ID, Designation, or Subject..." value={search} onChange={(e) => setSearch(e.target.value)} />
+              <input
+                className="w-full bg-transparent text-[0.7rem] outline-none"
+                placeholder={listTab === "Staff" ? "Search by Name, Designation or Phone..." : "Search by Name, ID, Designation, or Subject..."}
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
             </div>
             <button type="button" onClick={() => { setSearch(""); setGender(""); setFromDate(""); setToDate(""); }} className="text-[0.7rem] font-medium text-slate-700">View All →</button>
           </div>
 
           <table className="w-full text-left text-[0.72rem]">
             <thead className="bg-blue-50">
-              <tr>{["Name", "Type", "Employee ID", "Gender", "Designation", "Subject", "Status", "Actions"].map((h) => <th key={h} className="px-2 py-1.5 font-medium text-navy">{h}</th>)}</tr>
+              <tr>
+                {(listTab === "Staff"
+                  ? ["Name", "Gender", "Designation", "Phone", "Employment", "Status", "Actions"]
+                  : ["Name", "Employee ID", "Gender", "Designation", "Subject", "Status", "Actions"]
+                ).map((h) => <th key={h} className="px-2 py-1.5 font-medium text-navy">{h}</th>)}
+              </tr>
             </thead>
             <tbody>
-              {loading && <tr><td colSpan={8} className="p-4 text-center text-slate-700">Loading...</td></tr>}
-              {!loading && pageRows.length === 0 && <tr><td colSpan={8} className="p-4 text-center text-slate-700">No teachers found.</td></tr>}
+              {loading && <tr><td colSpan={7} className="p-4 text-center text-slate-700">Loading...</td></tr>}
+              {!loading && pageRows.length === 0 && <tr><td colSpan={7} className="p-4 text-center text-slate-700">{listTab === "Staff" ? "No supporting staff found." : "No teachers found."}</td></tr>}
               {pageRows.map((t) => (
                 <tr key={t.id} className="border-b border-slate-100">
                   <td className="px-2 py-1">
@@ -638,38 +792,42 @@ export default function TeacherDashboard() {
                       {t.name}
                     </div>
                   </td>
-                                    <td className="px-2 py-1">
-                    <span className={"rounded-full px-3 py-0.5 " + (t.kind === "Staff" ? "bg-emerald-100 text-emerald-700" : "bg-blue-100 text-blue-700")}>{t.kind}</span>
-                  </td>
-                  <td className="px-2 py-1 ">{t.empId || "-"}</td>
+                  {listTab === "Teacher" && <td className="px-2 py-1">{t.empId || "-"}</td>}
                   <td className="px-2 py-1">
                     {t.gender ? (
                       <span className={"rounded-full px-3 py-0.5 " + (t.gender === "Female" ? "bg-pink-100 text-pink-600" : "bg-sky-100 text-blue-600")}>{t.gender}</span>
                     ) : "-"}
                   </td>
                   <td className="px-2 py-1 text-slate-700">{t.designation || "-"}</td>
-                  <td className="px-2 py-1 text-slate-700">{t.subject || "-"}</td>
+                  {listTab === "Teacher" ? (
+                    <td className="px-2 py-1 text-slate-700">{t.subject || "-"}</td>
+                  ) : (
+                    <>
+                      <td className="px-2 py-1 text-slate-700">{String(t.raw.phone ?? "") || "-"}</td>
+                      <td className="px-2 py-1 text-slate-700">{String(t.raw.employment_type ?? "") || "-"}</td>
+                    </>
+                  )}
                   <td className="px-2 py-1"><span className={"rounded-full px-3 py-0.5 " + statusClass(t.status)}>{t.status}</span></td>
                   <td className="relative px-2 py-1">
                     <span className="flex items-center gap-2">
-                      <button type="button" onClick={() => openView(t)} aria-label="View teacher" className="grid size-7 place-items-center rounded-full bg-sky-100 text-slate-700"><Eye className="size-3.5" /></button>
-                                            {ownsCampus(t.campus) ? (
+                      <button type="button" onClick={() => openView(t)} aria-label="View" className="grid size-7 place-items-center rounded-full bg-sky-100 text-slate-700"><Eye className="size-3.5" /></button>
+                      {ownsCampus(t.campus) ? (
                         <>
-                          <button type="button" onClick={() => openEdit(t)} aria-label="Edit teacher" className="grid size-7 place-items-center rounded-full bg-sky-100 text-slate-700"><Pencil className="size-3.5" /></button>
+                          <button type="button" onClick={() => openEdit(t)} aria-label="Edit" className="grid size-7 place-items-center rounded-full bg-sky-100 text-slate-700"><Pencil className="size-3.5" /></button>
                           <button type="button" onClick={() => setMenuId(menuId === t.id ? null : t.id)} aria-label="More actions" className="grid size-7 place-items-center rounded-full bg-sky-100 text-slate-700"><MoreHorizontal className="size-3.5" /></button>
                         </>
                       ) : (
-                        <span title="View only (teacher from another campus)" className="grid size-7 place-items-center"><Lock className="size-3.5 text-slate-300" /></span>
+                        <span title="View only (from another campus)" className="grid size-7 place-items-center"><Lock className="size-3.5 text-slate-300" /></span>
                       )}
                     </span>
                     {menuId === t.id && (
                       <>
                         <div className="fixed inset-0 z-10" onClick={() => setMenuId(null)} />
                         <div className="absolute right-2 top-9 z-20 w-40 rounded-lg border border-slate-200 bg-white py-1 shadow-lg">
-                          {STATUSES.map((s) => (
-                            <button key={s} type="button" onClick={() => setStatus(t, s)} className="block w-full px-3 py-1.5 text-left text-xs text-navy hover:bg-blue-50">Mark as {s}</button>
+                          {STATUSES.map((st) => (
+                            <button key={st} type="button" onClick={() => setStatus(t, st)} className="block w-full px-3 py-1.5 text-left text-xs text-navy hover:bg-blue-50">Mark as {st}</button>
                           ))}
-                          <button type="button" onClick={() => deleteTeacher(t)} className="block w-full px-3 py-1.5 text-left text-xs text-red-500 hover:bg-red-50">Delete teacher</button>
+                          <button type="button" onClick={() => deleteTeacher(t)} className="block w-full px-3 py-1.5 text-left text-xs text-red-500 hover:bg-red-50">{t.kind === "Staff" ? "Delete staff" : "Delete teacher"}</button>
                         </div>
                       </>
                     )}
@@ -682,7 +840,7 @@ export default function TeacherDashboard() {
           <div className="mt-2 flex items-center justify-between text-[0.7rem] text-slate-700">
             <span className="flex items-center gap-2">
               <Info className="size-4" />
-              Showing {filtered.length === 0 ? 0 : (currentPage - 1) * perPage + 1} - {Math.min(currentPage * perPage, filtered.length)} of {filtered.length} teachers
+              Showing {filtered.length === 0 ? 0 : (currentPage - 1) * perPage + 1} - {Math.min(currentPage * perPage, filtered.length)} of {filtered.length} {listTab === "Staff" ? "staff" : "teachers"}
             </span>
             <div className="flex items-center gap-2">
               <span>Rows per page</span>
@@ -723,64 +881,68 @@ export default function TeacherDashboard() {
         </Modal>
       )}
 
-      {/* Add / edit teacher */}
-      {modal === "form" && (
-        <Modal title={editingId ? "Edit Teacher" : "Add Teacher"} onClose={() => setModal(null)}>
-          <div className="grid grid-cols-2 gap-3 text-xs">
-            <div className="col-span-2">
-              <label className="mb-1 block font-medium text-navy">Full Name *</label>
-              <input className={field + " w-full"} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+      {/* Add / edit: the same fields as the Add Teacher / Add Supporting Staff pages */}
+      {modal === "form" && (() => {
+        const isStaffForm = !!editingId && editingId.startsWith("staff-");
+        const sections = isStaffForm ? STAFF_SECTIONS : TEACHER_SECTIONS;
+        const editInput = "w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs outline-none focus:border-blue-500";
+        const renderEditField = (f: EField) => {
+          const isCampus = f.key === "campus";
+          const value = isCampus ? (seeAll ? form.campus ?? "" : myCampus) : form[f.key] ?? "";
+          // an old value that is not in the list is still shown (so it is not lost when saving)
+          const opts = f.type === "select" ? Array.from(new Set([...(f.options || []), ...(value ? [value] : [])])) : [];
+          return (
+            <div key={f.key} className={f.span === 3 ? "col-span-3" : f.span === 2 ? "col-span-2" : ""}>
+              <label className="mb-1 block text-xs font-semibold text-navy">
+                {f.label}
+                {f.req && <span className="text-red-500"> *</span>}
+              </label>
+              {f.type === "select" ? (
+                <select
+                  className={editInput + (isCampus && !seeAll ? " cursor-not-allowed bg-slate-100" : "")}
+                  value={value}
+                  disabled={isCampus && !seeAll}
+                  onChange={(e) => setForm((p) => ({ ...p, [f.key]: e.target.value }))}
+                >
+                  <option value="">Select {f.label.toLowerCase()}</option>
+                  {opts.map((o) => <option key={o} value={o}>{o}</option>)}
+                </select>
+              ) : (
+                <input
+                  className={editInput}
+                  type={f.type || "text"}
+                  min={f.type === "number" ? 0 : undefined}
+                  inputMode={formatters[f.key] ? "numeric" : undefined}
+                  maxLength={f.key === "cnic" ? 15 : f.key === "phone" || f.key === "emergency_contact" ? 12 : undefined}
+                  value={value}
+                  onChange={(e) => {
+                    const v = formatters[f.key] ? formatters[f.key](e.target.value) : e.target.value;
+                    setForm((p) => ({ ...p, [f.key]: v }));
+                  }}
+                />
+              )}
             </div>
-                       {!editingStaff && (
-              <div>
-                <label className="mb-1 block font-medium text-navy">Employee ID</label>
-                <input className={field + " w-full"} placeholder="T-001" value={form.empId} onChange={(e) => setForm({ ...form, empId: e.target.value })} />
-              </div>
-            )}
-            <div>
-              <label className="mb-1 block font-medium text-navy">Gender</label>
-              <select className={field + " w-full"} value={form.gender} onChange={(e) => setForm({ ...form, gender: e.target.value })}>
-                <option value="Male">Male</option>
-                <option value="Female">Female</option>
-              </select>
+          );
+        };
+        return (
+          <Modal title={editingId ? (isStaffForm ? "Edit Supporting Staff" : "Edit Teacher") : "Add Teacher"} onClose={() => setModal(null)} wide>
+            <div className="flex flex-col gap-4">
+              {sections.map((sec) => (
+                <div key={sec.title}>
+                  <div className="mb-2 rounded-lg bg-sky-50 px-3 py-1.5 text-xs font-bold text-navy">{sec.title}</div>
+                  <div className="grid grid-cols-3 gap-3">{sec.fields.map(renderEditField)}</div>
+                </div>
+              ))}
             </div>
-            <div>
-              <label className="mb-1 block font-medium text-navy">Designation</label>
-              <input className={field + " w-full"} placeholder="Math Teacher" value={form.designation} onChange={(e) => setForm({ ...form, designation: e.target.value })} />
+            <div className="mt-4 flex justify-end gap-2">
+              <button type="button" onClick={() => setModal(null)} className="rounded-lg border border-slate-300 bg-white px-4 py-1.5 text-xs text-navy">Cancel</button>
+              <button type="button" onClick={saveTeacher} disabled={busy} className="rounded-lg bg-brand px-4 py-1.5 text-xs text-white disabled:opacity-60">
+                {busy ? "Saving..." : editingId ? "Save Changes" : "Add Teacher"}
+              </button>
             </div>
-                        {!editingStaff && (
-              <div>
-                <label className="mb-1 block font-medium text-navy">Subject</label>
-                <input className={field + " w-full"} placeholder="Mathematics" value={form.subject} onChange={(e) => setForm({ ...form, subject: e.target.value })} />
-              </div>
-            )}
-            <div>
-              <label className="mb-1 block font-medium text-navy">Status</label>
-              <select className={field + " w-full"} value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value })}>
-                {STATUSES.map((s) => <option key={s} value={s}>{s}</option>)}
-              </select>
-            </div>
-            <div>
-              <label className="mb-1 block font-medium text-navy">Campus *</label>
-              <select
-                className={field + " w-full"}
-                value={seeAll ? form.campus : myCampus}
-                disabled={!seeAll}
-                onChange={(e) => setForm({ ...form, campus: e.target.value })}
-              >
-                {seeAll && <option value="">Select campus</option>}
-                {campusChoices.map((c) => <option key={c.name} value={c.name}>{c.name}</option>)}
-              </select>
-            </div>
-          </div>
-          <div className="mt-4 flex justify-end gap-2">
-            <button type="button" onClick={() => setModal(null)} className="rounded-lg border border-slate-300 bg-white px-4 py-1.5 text-xs text-navy">Cancel</button>
-            <button type="button" onClick={saveTeacher} disabled={busy} className="rounded-lg bg-brand px-4 py-1.5 text-xs text-white disabled:opacity-60">
-              {busy ? "Saving..." : editingId ? "Save Changes" : "Add Teacher"}
-            </button>
-          </div>
-        </Modal>
-      )}
+          </Modal>
+        );
+      })()}
     </main>
   );
 }

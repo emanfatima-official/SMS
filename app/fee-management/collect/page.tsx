@@ -264,6 +264,7 @@ function FamilyCollect({ students, seeAll, recvCampus, chooseRecvCampus }: { stu
   const [kidFee, setKidFee] = useState<Record<string, number>>({}); // the monthly fee of every child
   const [collectedAt, setCollectedAt] = useState<Record<string, string>>({});
   const [offKids, setOffKids] = useState<string[]>([]); // children that are unticked
+  const [openKids, setOpenKids] = useState<string[]>([]); // children whose fee details are opened (all closed at first)
   const [offFees, setOffFees] = useState<string[]>([]); // fee rows that are unticked
   const [extraBy, setExtraBy] = useState<Record<string, string[]>>({}); // advance months of each child (not saved yet)
   const [rowRemarks, setRowRemarks] = useState<Record<string, string>>({}); // remark of each pending fee row
@@ -388,6 +389,7 @@ function FamilyCollect({ students, seeAll, recvCampus, chooseRecvCampus }: { stu
     if (!c) return setErr("Please enter a family code.");
     const list = students.filter((s) => sameText(s.family_code, c));
     setOpenCode(c);
+    setOpenKids([]);
     resetEntries();
     if (list.length === 0) {
       setFeesBy({});
@@ -702,12 +704,23 @@ function FamilyCollect({ students, seeAll, recvCampus, chooseRecvCampus }: { stu
                           {s.is_free && <div className="mt-1 text-xs text-emerald-700">Free student, has no fees</div>}
                           {!canCollect && !s.is_free && <div className="mt-1 text-xs text-amber-800">This child belongs to {campusText(s.campus) || "another campus"}. You can collect the fees of your own campus only.</div>}
                         </div>
+                        {!s.is_free && (
+                          <button
+                            type="button"
+                            onClick={() => setOpenKids((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]))}
+                            className="shrink-0 rounded-lg border border-brand px-3 py-1.5 text-xs font-medium text-brand hover:bg-blue-50"
+                          >
+                            {openKids.includes(id) ? "Hide fees \u25B2" : "View fees \u25BC"}
+                          </button>
+                        )}
                         <div className="shrink-0 text-right text-sm font-semibold text-navy">
                           {offKids.includes(id) || s.is_free || !canCollect ? "-" : money(kidPay(s))}
                           {partial && !offKids.includes(id) && <span className="block text-[0.65rem] font-normal text-red-500">Part payment, pending {money(kidSelected(s) - kidPay(s))}</span>}
                         </div>
                       </div>
 
+                      {openKids.includes(id) && (
+                      <>
                       {!s.is_free && (
                         shown.length === 0 ? (
                           <div className="mt-2 p-3 text-center text-xs text-muted">No monthly fee record for this child.</div>
@@ -813,6 +826,8 @@ function FamilyCollect({ students, seeAll, recvCampus, chooseRecvCampus }: { stu
                             </button>
                           )}
                         </div>
+                      )}
+                      </>
                       )}
                     </div>
                   );
