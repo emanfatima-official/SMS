@@ -12,6 +12,8 @@ import {
   UserX,
   UserPlus,
   UserMinus,
+  BarChart3,
+  Zap,
   Download,
   Upload,
   CreditCard,
@@ -54,6 +56,7 @@ interface Student {
 const card = "rounded-xl bg-white p-4 shadow-sm";
 const btn = "flex w-36 items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-brand hover:bg-blue-50";
 const field = "rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs outline-none";
+const barColors = ["#0b3fa8", "#1a8cff", "#9b4dff", "#12c47a", "#f5a623", "#ef4444"];
 const avatarColors = ["#1a6dff", "#12c47a", "#f5a623", "#ef4444", "#9b4dff", "#0ea5e9", "#14b8a6", "#ec4899"];
 const PAGE_SIZE = 10;
 const STATUSES = ["Active", "Inactive", "New Admission", "Dropped"];
@@ -143,7 +146,8 @@ export default function Students() {
 
   const [modal, setModal] = useState<null | "view" | "edit" | "demote">(null);
   const [active, setActive] = useState<Student | null>(null);
-  const [editForm, setEditForm] = useState({ name: "", father: "", grade: "", section: "", gender: "Boy", status: "Active", campus: "", phone: "", monthly_fee: "", discount_category: "", free_category: "" });
+  const [editForm, setEditForm] = useState({ name: "", father: "", grade: "", section: "", gender: "Boy", status: "Active", campus: "", phone: "", monthly_fee: "", discount_category: "", free_category: "", reg: "", fee_start: "" });
+  const [feeHint, setFeeHint] = useState(""); // the month of the oldest fee record of the student being edited
   const [busy, setBusy] = useState(false);
 
   // Demotion window
@@ -199,6 +203,7 @@ export default function Students() {
   const fatherKey = pick(["father_name", "father"], "father_name");
   const gradeKey = pick(["grade", "class", "class_name"], "grade");
   const genderKey = pick(["gender"], "gender");
+  const hasStartCol = !!sample && "fee_start_month" in sample; // the students table has a Fee Start Month column
   const phoneKey = pick(["phone", "father_phone", "contact_number", "contact"], "phone");
 
   const students: Student[] = rows.map((r) => ({
@@ -285,6 +290,20 @@ export default function Students() {
     { title: "New Admissions", value: show(newCount), sub: pct(newCount), icon: UserPlus, bg: "bg-violet-100", color: "text-violet-600" },
   ];
 
+  // ---------- Charts (real data) ----------
+  const distribution = [
+    { name: "All Campuses", value: "", count: students.length },
+    ...campuses.map((c) => ({ name: c.name, value: c.name, count: students.filter((s) => sameText(s.campus, c.name)).length })),
+  ];
+  const maxCount = Math.max(1, ...distribution.map((d) => d.count));
+
+  const male = campusStudents.filter((s) => s.gender === "Male").length;
+  const female = campusStudents.filter((s) => s.gender === "Female").length;
+  const genderTotal = male + female;
+  const malePct = genderTotal ? (male / genderTotal) * 100 : 0;
+  const femalePct = genderTotal ? 100 - malePct : 0;
+  const donut = genderTotal ? `conic-gradient(#1a8cff 0 ${malePct}%, #ff3d9a ${malePct}% 100%)` : "#e2e8f0";
+
   // ---------- Selection ----------
   const allOnPageSelected = pageRows.length > 0 && pageRows.every((s) => selected.includes(s.id));
   function toggleOne(id: string) {
@@ -324,8 +343,24 @@ export default function Students() {
       monthly_fee: s.raw.monthly_fee === null || s.raw.monthly_fee === undefined ? "" : String(s.raw.monthly_fee),
       discount_category: String(s.raw.discount_category ?? ""),
       free_category: String(s.raw.free_category ?? ""),
+      reg: s.code,
+      fee_start: String(s.raw.fee_start_month ?? "").slice(0, 7),
     });
+    setFeeHint("");
     setModal("edit");
+    // the month of the oldest monthly fee record: shown as a hint under Fee Start Month
+    supabase
+      .from("student_fees")
+      .select("period,due_date,fee_type")
+      .eq("student_id", s.raw.id)
+      .then(({ data }) => {
+        const yms = (data || [])
+          .filter((r: any) => /monthly|tuition/i.test(String(r.fee_type ?? "")))
+          .map((r: any) => (/^\d{4}-\d{2}$/.test(String(r.period ?? "")) ? String(r.period) : String(r.due_date ?? "").slice(0, 7)))
+          .filter((x: string) => /^\d{4}-\d{2}$/.test(x))
+          .sort();
+        if (yms.length) setFeeHint(new Date(yms[0] + "-01T12:00:00").toLocaleDateString("en-GB", { month: "long", year: "numeric" }));
+      });
   }
 
   async function saveEdit() {
@@ -335,8 +370,22 @@ export default function Students() {
       alert("Student name is required.");
       return;
     }
+    const regNo = editForm.reg.trim();
+    if (!regNo) {
+      alert("Registration No is required.");
+      return;
+    }
+    if (rows.some((x) => String(x.id) !== String(active.raw.id) && sameText(x.registration_number, regNo))) {
+      alert("Registration No " + regNo + " already belongs to another student. Please use a different number.");
+      return;
+    }
+    if (editForm.fee_start && !hasStartCol) {
+      alert("The students table has no Fee Start Month column yet. Please run the SQL: alter table public.students add column fee_start_month text;");
+      return;
+    }
     setBusy(true);
     const payload: Row = {
+      registration_number: regNo,
       [nameKey]: editForm.name.trim(),
       [fatherKey]: editForm.father.trim(),
       section: editForm.section.trim(),
@@ -346,6 +395,7 @@ export default function Students() {
       campus: seeAll ? editForm.campus : myCampus,
     };
     if (editForm.grade) payload[gradeKey] = editForm.grade;
+    if (hasStartCol) payload.fee_start_month = editForm.fee_start || null;
     payload[phoneKey] = editForm.phone.trim();
     // the monthly fee is changed only when a valid number is typed; an empty box leaves the old fee as it is
     if (editForm.monthly_fee.trim() !== "") {
@@ -577,6 +627,13 @@ export default function Students() {
     setTimeout(() => w.print(), 300);
   }
 
+  const quick = [
+    { name: "Add Student", icon: UserPlus, cls: "bg-blue-50 text-brand", onClick: () => router.push("/students/new") },
+    { name: "Bulk Upload", icon: Upload, cls: "bg-emerald-50 text-emerald-600", onClick: () => fileRef.current?.click() },
+    { name: "ID Cards", icon: CreditCard, cls: "bg-violet-50 text-violet-600", onClick: printIdCards },
+    { name: "Export", icon: Download, cls: "bg-orange-50 text-orange-500", onClick: exportCSV },
+  ];
+
   // campuses offered in the edit window: a campus user can only keep the student in their own campus
   const editCampuses = seeAll ? campuses : campuses.filter((c) => sameText(c.name, myCampus));
 
@@ -590,7 +647,6 @@ export default function Students() {
           <GraduationCap className="size-10 text-brand" />
           <div>
             <h1 className="text-3xl font-bold text-navy">Students</h1>
-            <button type="button" onClick={() => router.back()} className="text-xs text-brand hover:underline">&larr; Back to Dashboard</button>
           </div>
         </div>
         <div className="flex flex-col items-end gap-2">
@@ -614,7 +670,6 @@ export default function Students() {
             </div>
           </div>
           <div className="flex flex-wrap items-center justify-end gap-2">
-            <button type="button" className={btn} onClick={() => router.push("/students/new")}><UserPlus className="size-4" /> Add Student</button>
             <button type="button" className={btn} onClick={() => fileRef.current?.click()}><Upload className="size-4" /> Bulk Upload</button>
             <button type="button" className={btn} onClick={bulkPromotion}><GraduationCap className="size-4" /> Bulk Promotion</button>
             <button type="button" className={btn} onClick={openDemote}><ArrowDownCircle className="size-4" /> Bulk Demotion</button>
@@ -657,6 +712,91 @@ export default function Students() {
             </div>
           </div>
         ))}
+      </section>
+
+      {/* Charts + quick actions */}
+      <section className="grid grid-cols-[1.4fr_1.1fr_1fr] gap-3">
+        <div className={card}>
+          <h3 className="mb-3 flex items-center gap-2 text-sm font-semibold text-navy">
+            <BarChart3 className="size-4 text-brand" /> Student Distribution by Campus
+          </h3>
+          <div className="flex h-40 items-end justify-around gap-3 border-b border-slate-200 px-2">
+            {distribution.map((d, i) => {
+              const isActive = sameText(campus, d.value);
+              return (
+                <button
+                  type="button"
+                  key={d.name}
+                  onClick={() => setCampus(d.value)}
+                  className="flex h-full flex-1 flex-col items-center justify-end gap-1"
+                  title={"Show " + d.name}
+                >
+                  <b className="text-xs text-navy">{loading ? "-" : d.count}</b>
+                  <div
+                    className="w-full max-w-14 rounded-t-md transition-opacity"
+                    style={{
+                      height: Math.max((d.count / maxCount) * 100, 2) + "%",
+                      background: barColors[i % barColors.length],
+                      opacity: isActive ? 1 : 0.45,
+                    }}
+                  />
+                </button>
+              );
+            })}
+          </div>
+          <div className="mt-1 flex justify-around gap-3 px-2">
+            {distribution.map((d) => (
+              <span
+                key={d.name}
+                className={"flex-1 text-center text-[0.65rem] " + (sameText(campus, d.value) ? "font-bold text-brand" : "font-medium text-navy")}
+              >
+                {d.name}
+              </span>
+            ))}
+          </div>
+        </div>
+
+        <div className={card}>
+          <h3 className="mb-3 text-sm font-semibold text-navy">
+            Gender Distribution <span className="font-normal text-slate-700">({campus || "All Campuses"})</span>
+          </h3>
+          <div className="flex items-center justify-around">
+            <div className="grid size-36 place-items-center rounded-full" style={{ background: donut }}>
+              <span className="grid size-24 place-content-center rounded-full bg-white text-center text-[0.6rem] ">
+                Total Students
+                <b className="text-xl text-navy">{genderTotal}</b>
+              </span>
+            </div>
+            <ul className="space-y-3 text-sm">
+              <li className="flex items-center gap-3">
+                <i className="inline-block size-3 rounded-full bg-[#1a8cff]"></i> Male
+                <span className="ml-4 text-slate-700">{malePct.toFixed(1)}% ({male})</span>
+              </li>
+              <li className="flex items-center gap-3">
+                <i className="inline-block size-3 rounded-full bg-[#ff3d9a]"></i> Female
+                <span className="ml-4 text-slate-700">{femalePct.toFixed(1)}% ({female})</span>
+              </li>
+            </ul>
+          </div>
+        </div>
+
+        <div className={card}>
+          <h3 className="mb-3 flex items-center gap-2 text-sm font-semibold text-navy">
+            <Zap className="size-4 text-brand" /> Quick Actions
+          </h3>
+          <div className="grid grid-cols-2 gap-3">
+            {quick.map((q) => (
+              <button
+                key={q.name}
+                type="button"
+                onClick={q.onClick}
+                className={"flex items-center gap-2 rounded-xl px-3 py-5 text-xs font-medium hover:opacity-80 " + q.cls}
+              >
+                <q.icon className="size-5" /> {q.name}
+              </button>
+            ))}
+          </div>
+        </div>
       </section>
 
       {/* Student list */}
@@ -877,6 +1017,19 @@ export default function Students() {
             <div>
               <label className="mb-1 block font-medium text-navy">Free Fee Category</label>
               <input className={field + " w-full"} placeholder="e.g. Orphan, Teacher child (empty = none)" value={editForm.free_category} onChange={(e) => setEditForm({ ...editForm, free_category: e.target.value })} />
+            </div>
+            <div>
+              <label className="mb-1 block font-medium text-navy">Registration No</label>
+              <input className={field + " w-full"} value={editForm.reg} onChange={(e) => setEditForm({ ...editForm, reg: e.target.value })} />
+              <span className="mt-0.5 block text-[0.65rem] text-muted">Must be different from every other student.</span>
+            </div>
+            <div>
+              <label className="mb-1 block font-medium text-navy">Fee Start Month</label>
+              <input type="month" className={field + " w-full"} value={editForm.fee_start} disabled={!hasStartCol} onChange={(e) => setEditForm({ ...editForm, fee_start: e.target.value })} />
+              <span className="mt-0.5 block text-[0.65rem] text-muted">
+                {hasStartCol ? "The month from which this student's fees start." : "Column missing: run the SQL file first."}
+                {feeHint ? " First fee record: " + feeHint + "." : ""}
+              </span>
             </div>
             <div className="col-span-2">
               <label className="mb-1 block font-medium text-navy">Campus</label>

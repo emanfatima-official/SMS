@@ -20,6 +20,7 @@ import {
   CreditCard,
   Eye,
   EyeOff,
+  Printer,
 } from "lucide-react";
 import { campuses } from "@/components/campusData";
 import { supabase } from "@/components/supabaseClient";
@@ -33,6 +34,7 @@ const box = "flex items-center gap-2 rounded-lg border border-slate-300 bg-white
 const PAGE_SIZE = 10;
 
 const REPORT_TYPES = ["Fee Collection Report", "Pending Fees Report", "Class-wise Report", "Fee Type Report"];
+const COLL = REPORT_TYPES[0]; // the simple day report: the fees that were received (paid) in the chosen dates
 
 function toISO(d: Date) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -162,9 +164,8 @@ interface Filters {
 export default function FeeReports() {
   const router = useRouter();
   const today = new Date();
-  const first = toISO(new Date(today.getFullYear(), today.getMonth(), 1));
-  const last = toISO(new Date(today.getFullYear(), today.getMonth() + 1, 0));
-  const initial: Filters = { campus: "", cls: "", section: "", from: first, to: last, type: REPORT_TYPES[0], status: "", amounts: "Show" };
+  // the page opens on today's Fee Collection Report (a campus user's own campus is chosen below)
+  const initial: Filters = { campus: "", cls: "", section: "", from: toISO(today), to: toISO(today), type: COLL, status: "", amounts: "Show" };
 
   const [fees, setFees] = useState<any[]>([]);
   const [students, setStudents] = useState<any[]>([]);
@@ -208,6 +209,25 @@ export default function FeeReports() {
     setApplied(draft);
     setPage(1);
   }
+
+  // Today / Yesterday / 7 Days / Month: the report is made at once. Month = from the 1st of this month up to today.
+  function quickRange(kind: "today" | "yesterday" | "week" | "month") {
+    const t = toISO(new Date());
+    let from = t;
+    let to = t;
+    if (kind === "yesterday") from = to = addDays(t, -1);
+    if (kind === "week") from = addDays(t, -6);
+    if (kind === "month") from = t.slice(0, 7) + "-01";
+    const next = { ...draft, from, to };
+    setDraft(next);
+    setApplied(next);
+    setPage(1);
+  }
+  const quickIs = (kind: "today" | "yesterday" | "week" | "month") => {
+    const t = toISO(new Date());
+    const [f, e] = kind === "today" ? [t, t] : kind === "yesterday" ? [addDays(t, -1), addDays(t, -1)] : kind === "week" ? [addDays(t, -6), t] : [t.slice(0, 7) + "-01", t];
+    return draft.from === f && draft.to === e;
+  };
 
   // ---------- Filtering ----------
   function matches(r: any, f: Filters, from: string, to: string) {
@@ -262,6 +282,72 @@ export default function FeeReports() {
         .filter(Boolean)
     )
   ).sort();
+
+  // ---------- Fee Collection Report: one row per student per day, with the fee months that were paid ----------
+  const isColl = applied.type === COLL;
+  interface CLine {
+    key: string;
+    date: string;
+    reg: string;
+    name: string;
+    cls: string;
+    months: string;
+    amount: number;
+  }
+  let collLines: CLine[] = [];
+  let collTotal = 0;
+  let collFeeCount = 0;
+  const collByCampus = new Map<string, number>(); // money by the campus of the student
+  if (isColl) {
+    const g = new Map<string, { date: string; first: any; amount: number; yms: string[]; others: string[]; partial: boolean }>();
+    fees.forEach((r) => {
+      const pd = String(r.paid_date || "").slice(0, 10);
+      if (paidOf(r) <= 0 || !pd || pd < applied.from || pd > applied.to) return;
+      if (applied.status && recStatus(r) !== applied.status) return;
+      if (applied.cls && normGrade(r.grade) !== applied.cls) return;
+      // the campus filter means: where the fee was received
+      const receivedAt = String(r.collected_campus || findCampus(r)).trim();
+      if (applied.campus && !sameText(receivedAt, applied.campus)) return;
+      if (applied.section && !sameText(findSection(r), applied.section)) return;
+      const k = pd + "|" + studentKey(r);
+      const c = g.get(k) || { date: pd, first: r, amount: 0, yms: [] as string[], others: [] as string[], partial: false };
+      c.amount += paidOf(r);
+      if (/monthly|tuition/i.test(String(r.fee_type ?? ""))) {
+        const ym = String(r.period || r.due_date || "").slice(0, 7);
+        if (/^\d{4}-\d{2}$/.test(ym)) c.yms.push(ym);
+        else c.others.push("Monthly Fee");
+      } else c.others.push(String(r.fee_type || "Fee"));
+      if (!isPaid(r)) c.partial = true;
+      g.set(k, c);
+      collFeeCount += 1;
+      const sc = findCampus(r) || "Other";
+      collByCampus.set(sc, (collByCampus.get(sc) || 0) + paidOf(r));
+    });
+    collLines = Array.from(g.entries())
+      .map(([k, c]) => {
+        const st = findStudent(c.first);
+        const gr = normGrade(c.first.grade);
+        const sec = String(st?.section ?? "").trim();
+        const text = [pendingMonthsText(c.yms), ...Array.from(new Set(c.others))].filter(Boolean).join(", ");
+        collTotal += c.amount;
+        return {
+          key: k,
+          date: c.date,
+          reg: String(c.first.reg_no || st?.registration_number || "").trim() || "-",
+          name: String(c.first.student_name || st?.name || "-"),
+          cls: gr ? `${gr}${sec ? " - " + sec : ""}` : "-",
+          months: text + (c.partial ? " - Partial" : ""),
+          amount: c.amount,
+        };
+      })
+      .sort((a, b) => a.date.localeCompare(b.date) || a.name.localeCompare(b.name));
+  }
+  const multiDay = applied.from !== applied.to;
+  const collHeads = ["#", ...(multiDay ? ["Date"] : []), "Reg. No", "Student Name", "Class", "Fee Months Paid", "Amount Paid"];
+  const campusCards = [
+    ...campusList.map((c) => ({ name: c.name, amount: Array.from(collByCampus.entries()).filter(([n]) => sameText(n, c.name)).reduce((t, [, v]) => t + v, 0) })),
+  ];
+  const otherCampusAmount = collTotal - campusCards.reduce((t, c) => t + c.amount, 0);
 
   // ---------- Preview table ----------
   interface Line {
@@ -362,12 +448,29 @@ export default function FeeReports() {
   // the column headings (labelHead and classHead are final only after the report type was handled above)
   const heads = ["#", labelHead, classHead, ...(showCampus ? ["Father Name", "Contact No", "Pending Months"] : []), ...(showAmounts ? ["Total Fee", "Paid Amount", "Pending Amount"] : []), "Status"];
 
-  const totalPages = Math.max(1, Math.ceil(lines.length / PAGE_SIZE));
+  const rowCount = isColl ? collLines.length : lines.length;
+  const totalPages = Math.max(1, Math.ceil(rowCount / PAGE_SIZE));
   const currentPage = Math.min(page, totalPages);
   const pageLines = lines.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
+  const collPageLines = collLines.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
 
   // ---------- Downloads ----------
   function downloadCSV() {
+    if (isColl) {
+      if (collLines.length === 0) return alert("There is nothing to download.");
+      const qc = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+      const cb = collLines.map((l, i) => [i + 1, ...(multiDay ? [l.date] : []), l.reg, l.name, l.cls, l.months, l.amount].map(qc).join(","));
+      const totalRow = [...collHeads.slice(0, -2).map(() => ""), "Total", collTotal];
+      totalRow[0] = "";
+      const blobC = new Blob([[collHeads.map(qc).join(","), ...cb, totalRow.map(qc).join(",")].join("\n")], { type: "text/csv;charset=utf-8;" });
+      const urlC = URL.createObjectURL(blobC);
+      const aC = document.createElement("a");
+      aC.href = urlC;
+      aC.download = `fee_collection_${applied.from}_to_${applied.to}.csv`;
+      aC.click();
+      URL.revokeObjectURL(urlC);
+      return;
+    }
     if (lines.length === 0) return alert("There is nothing to download.");
     const q = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
     const body = lines.map((l, i) =>
@@ -383,6 +486,32 @@ export default function FeeReports() {
   }
 
   function downloadPDF() {
+    if (isColl) {
+      if (collLines.length === 0) return alert("There is nothing to download.");
+      const wc = window.open("", "_blank");
+      if (!wc) return alert("Please allow pop-ups to download the PDF.");
+      const dayText = multiDay ? `${applied.from} to ${applied.to}` : applied.from;
+      wc.document.write(`<html><head><title>Fee Collection Report</title><style>
+        body{font-family:Arial,sans-serif;padding:24px}
+        h1{text-align:center;color:#0b3fa8;margin:0}h3{text-align:center;margin:4px 0 4px}
+        p{text-align:center;font-size:12px;color:#555;margin:2px 0}
+        .s{display:flex;gap:12px;margin:14px 0}.s div{flex:1;border:1px solid #bbb;border-radius:6px;padding:8px;font-size:12px}
+        .s b{display:block;font-size:15px;margin-top:3px}
+        table{width:100%;border-collapse:collapse;font-size:12px}
+        th,td{border:1px solid #999;padding:6px;text-align:left}th{background:#e8f0ff}
+        tfoot td{font-weight:bold;background:#f3f6ff}
+      </style></head><body>
+        <h1>Muslim Model High School Pattoki</h1><h3>Fee Collection Report</h3>
+        <p>${esc(applied.campus ? "Received at " + applied.campus : "All Campuses")} | ${esc(applied.cls || "All Classes")} | ${esc(applied.section ? "Section " + applied.section : "All Sections")} | ${esc(dayText)}</p>
+        <div class="s"><div>Total Collected<b>${money(collTotal)}</b></div>${campusCards.map((c) => `<div>${esc(c.name)}<b>${money(c.amount)}</b></div>`).join("")}</div>
+        <table><tr>${collHeads.map((h) => `<th>${esc(h)}</th>`).join("")}</tr>
+        ${collLines.map((l, i) => `<tr><td>${i + 1}</td>${multiDay ? `<td>${esc(l.date)}</td>` : ""}<td>${esc(l.reg)}</td><td>${esc(l.name)}</td><td>${esc(l.cls)}</td><td>${esc(l.months)}</td><td>${money(l.amount)}</td></tr>`).join("")}
+        </table><table><tfoot><tr><td>Total (${collLines.length} students)</td><td style="width:140px">${money(collTotal)}</td></tr></tfoot></table></body></html>`);
+      wc.document.close();
+      wc.focus();
+      setTimeout(() => wc.print(), 300);
+      return;
+    }
     if (lines.length === 0) return alert("There is nothing to download.");
     const w = window.open("", "_blank");
     if (!w) return alert("Please allow pop-ups to download the PDF.");
@@ -471,7 +600,7 @@ export default function FeeReports() {
       <section className={card}>
         <div className="grid grid-cols-[1fr_1fr_1fr_1.3fr] gap-4">
           <div>
-            <label className="mb-1 block text-xs font-medium text-navy">Campus</label>
+            <label className="mb-1 block text-xs font-medium text-navy">{draft.type === COLL ? "Campus (fee received at)" : "Campus"}</label>
             <div className={box}>
               <Building2 className="size-4 text-brand" />
               <select className="w-full bg-transparent outline-none" value={draft.campus} onChange={(e) => setDraft({ ...draft, campus: e.target.value, section: "" })}>
@@ -508,15 +637,27 @@ export default function FeeReports() {
               <span>-</span>
               <input type="date" className="w-full bg-transparent text-xs outline-none" value={draft.to} min={draft.from} onChange={(e) => e.target.value && setDraft({ ...draft, to: e.target.value })} />
             </div>
+            <div className="mt-1.5 flex gap-1.5">
+              {([["today", "Today"], ["yesterday", "Yesterday"], ["week", "7 Days"], ["month", "Month"]] as const).map(([k, label]) => (
+                <button
+                  key={k}
+                  type="button"
+                  onClick={() => quickRange(k)}
+                  className={"flex-1 rounded-lg border px-2 py-1 text-xs font-medium " + (quickIs(k) ? "border-brand bg-brand text-white" : "border-slate-300 bg-white text-navy hover:bg-blue-50")}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 
-        <div className="mt-4 grid grid-cols-[1.3fr_1.1fr_1fr_auto] items-end gap-4">
+        <div className={"mt-4 grid items-end gap-4 " + (draft.type === COLL ? "grid-cols-[1.3fr_1.1fr_auto]" : "grid-cols-[1.3fr_1.1fr_1fr_auto]")}>
           <div>
             <label className="mb-1 block text-xs font-medium text-navy">Report Type</label>
             <div className={box}>
               <ClipboardList className="size-4 text-brand" />
-              <select className="w-full bg-transparent outline-none" value={draft.type} onChange={(e) => setDraft({ ...draft, type: e.target.value })}>
+              <select className="w-full bg-transparent outline-none" value={draft.type} onChange={(e) => setDraft({ ...draft, type: e.target.value, status: e.target.value === COLL && draft.status === "Pending" ? "" : draft.status, amounts: e.target.value === COLL ? "Show" : draft.amounts })}>
                 {REPORT_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
               </select>
             </div>
@@ -529,10 +670,11 @@ export default function FeeReports() {
                 <option value="">All Status</option>
                 <option value="Paid">Paid</option>
                 <option value="Partial">Partial</option>
-                <option value="Pending">Pending</option>
+                {draft.type !== COLL && <option value="Pending">Pending</option>}
               </select>
             </div>
           </div>
+          {draft.type !== COLL && (
           <div>
             <label className="mb-1 block text-xs font-medium text-navy">Amount Columns</label>
             <div className={box}>
@@ -543,12 +685,125 @@ export default function FeeReports() {
               </select>
             </div>
           </div>
+          )}
           <button type="button" onClick={generate} className="flex items-center justify-center gap-2 rounded-lg bg-brand px-8 py-3 text-sm font-medium text-white hover:opacity-90">
             <Search className="size-4" /> Generate Report
           </button>
         </div>
       </section>
 
+      {isColl ? (
+      <>
+      {/* Report summary: how much money came in, and from which campus */}
+      <section className={card}>
+        <h3 className="mb-3 text-lg font-semibold text-navy">Report Summary</h3>
+        <div className="grid grid-cols-4 gap-4">
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4">
+            <Wallet className="size-7 text-emerald-600" />
+            <div className="mt-2 text-sm text-navy">Total Collected</div>
+            <div className="text-2xl font-bold text-navy">{show(money(collTotal))}</div>
+            <span className="text-[0.7rem] text-muted">{loading ? "" : `${collLines.length} students | ${collFeeCount} fee months`}</span>
+          </div>
+          {campusCards.map((c) => (
+            <div key={c.name} className="rounded-xl border border-slate-200 p-4">
+              <Building2 className="size-7 text-brand" />
+              <div className="mt-2 text-sm text-navy">{c.name}</div>
+              <div className="text-2xl font-bold text-navy">{show(money(c.amount))}</div>
+              <span className="text-[0.7rem] text-muted">fees of its students</span>
+            </div>
+          ))}
+          {otherCampusAmount > 0 && (
+            <div className="rounded-xl border border-slate-200 p-4">
+              <Building2 className="size-7 text-brand" />
+              <div className="mt-2 text-sm text-navy">Other</div>
+              <div className="text-2xl font-bold text-navy">{show(money(otherCampusAmount))}</div>
+              <span className="text-[0.7rem] text-muted">campus not known</span>
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* Report preview: one row per student, the fee months that were paid and the money */}
+      <section className={card}>
+        <div className="mb-3 flex items-center gap-3">
+          <h3 className="mr-auto text-lg font-semibold text-navy">
+            Fee Collection <span className="text-xs font-normal text-muted">({multiDay ? `${applied.from} to ${applied.to}` : applied.from}, {collLines.length} students)</span>
+          </h3>
+          <button type="button" onClick={downloadCSV} className="flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs text-navy">
+            <FileSpreadsheet className="size-4 text-emerald-600" /> Download CSV
+          </button>
+          <button type="button" onClick={downloadPDF} className="flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs text-brand">
+            <Download className="size-4" /> Download PDF
+          </button>
+          <button type="button" onClick={downloadPDF} className="flex items-center gap-2 rounded-lg bg-brand px-4 py-2 text-xs font-medium text-white hover:opacity-90">
+            <Printer className="size-4" /> Print
+          </button>
+        </div>
+
+        <table className="w-full text-left text-sm">
+          <thead className="bg-blue-50">
+            <tr>
+              {collHeads.map((h) => (
+                <th key={h} className={"px-3 py-2 text-xs font-medium text-brand " + (h === "Amount Paid" ? "text-right" : "")}>{h}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {loading && <tr><td colSpan={collHeads.length} className="p-5 text-center text-muted">Loading...</td></tr>}
+            {!loading && collPageLines.length === 0 && (
+              <tr><td colSpan={collHeads.length} className="p-5 text-center text-muted">No fee was received in these dates.</td></tr>
+            )}
+            {collPageLines.map((l, i) => (
+              <tr key={l.key + i} className="border-b border-slate-100">
+                <td className="px-3 py-2.5 text-navy">{(currentPage - 1) * PAGE_SIZE + i + 1}</td>
+                {multiDay && <td className="whitespace-nowrap px-3 py-2.5 text-navy">{l.date}</td>}
+                <td className="px-3 py-2.5 text-navy">{l.reg}</td>
+                <td className="px-3 py-2.5 text-navy">{l.name}</td>
+                <td className="px-3 py-2.5 text-navy">{l.cls}</td>
+                <td className="px-3 py-2.5 text-navy">{l.months}</td>
+                <td className="whitespace-nowrap px-3 py-2.5 text-right font-medium text-navy">{money(l.amount)}</td>
+              </tr>
+            ))}
+          </tbody>
+          {!loading && collLines.length > 0 && (
+            <tfoot>
+              <tr className="bg-blue-50">
+                <td colSpan={collHeads.length - 1} className="px-3 py-2.5 text-right text-sm font-semibold text-navy">
+                  Total ({collLines.length} students{totalPages > 1 ? ", all pages" : ""})
+                </td>
+                <td className="whitespace-nowrap px-3 py-2.5 text-right text-sm font-bold text-navy">{money(collTotal)}</td>
+              </tr>
+            </tfoot>
+          )}
+        </table>
+
+        <div className="mt-3 flex items-center justify-between text-xs text-muted">
+          <span>
+            Showing {collLines.length === 0 ? 0 : (currentPage - 1) * PAGE_SIZE + 1} - {Math.min(currentPage * PAGE_SIZE, collLines.length)} of {collLines.length} students
+          </span>
+          <div className="flex items-center gap-1">
+            <button type="button" disabled={currentPage === 1} onClick={() => setPage(currentPage - 1)} className="rounded-lg border border-slate-300 px-2.5 py-1 disabled:opacity-40">‹</button>
+            {pageList(totalPages, currentPage).map((p, i) =>
+              p === "..." ? (
+                <span key={"d" + i} className="px-1">...</span>
+              ) : (
+                <button
+                  key={p}
+                  type="button"
+                  onClick={() => setPage(p as number)}
+                  className={"rounded-lg border px-2.5 py-1 " + (p === currentPage ? "border-brand bg-brand text-white" : "border-slate-300 text-navy")}
+                >
+                  {p}
+                </button>
+              )
+            )}
+            <button type="button" disabled={currentPage === totalPages} onClick={() => setPage(currentPage + 1)} className="rounded-lg border border-slate-300 px-2.5 py-1 disabled:opacity-40">›</button>
+          </div>
+        </div>
+      </section>
+      </>
+      ) : (
+      <>
       {/* Report summary */}
       <section className={card}>
         <h3 className="mb-3 text-lg font-semibold text-navy">Report Summary</h3>
@@ -575,6 +830,9 @@ export default function FeeReports() {
           </button>
           <button type="button" onClick={downloadPDF} className="flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs text-brand">
             <Download className="size-4" /> Download PDF
+          </button>
+          <button type="button" onClick={downloadPDF} className="flex items-center gap-2 rounded-lg bg-brand px-4 py-2 text-xs font-medium text-white hover:opacity-90">
+            <Printer className="size-4" /> Print
           </button>
         </div>
 
@@ -634,6 +892,9 @@ export default function FeeReports() {
           </div>
         </div>
       </section>
+
+      </>
+      )}
 
       <div className="flex justify-end">
         <button type="button" onClick={() => router.push("/fee-management")} className="rounded-lg border border-slate-300 bg-sky-50 px-8 py-2.5 text-sm text-navy">

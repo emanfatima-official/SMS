@@ -143,7 +143,8 @@ export default function Students() {
 
   const [modal, setModal] = useState<null | "view" | "edit" | "demote">(null);
   const [active, setActive] = useState<Student | null>(null);
-  const [editForm, setEditForm] = useState({ name: "", father: "", grade: "", section: "", gender: "Boy", status: "Active", campus: "" });
+  const [editForm, setEditForm] = useState({ name: "", father: "", grade: "", section: "", gender: "Boy", status: "Active", campus: "", phone: "", monthly_fee: "", discount_category: "", free_category: "", reg: "", fee_start: "" });
+  const [feeHint, setFeeHint] = useState(""); // the month of the oldest fee record of the student being edited
   const [busy, setBusy] = useState(false);
 
   // Demotion window
@@ -199,6 +200,8 @@ export default function Students() {
   const fatherKey = pick(["father_name", "father"], "father_name");
   const gradeKey = pick(["grade", "class", "class_name"], "grade");
   const genderKey = pick(["gender"], "gender");
+  const hasStartCol = !!sample && "fee_start_month" in sample; // the students table has a Fee Start Month column
+  const phoneKey = pick(["phone", "father_phone", "contact_number", "contact"], "phone");
 
   const students: Student[] = rows.map((r) => ({
     id: String(r.id),
@@ -319,8 +322,28 @@ export default function Students() {
       gender: s.gender === "Female" ? "Girl" : "Boy",
       status: s.status,
       campus: s.campus,
+      phone: String(s.raw[phoneKey] ?? ""),
+      monthly_fee: s.raw.monthly_fee === null || s.raw.monthly_fee === undefined ? "" : String(s.raw.monthly_fee),
+      discount_category: String(s.raw.discount_category ?? ""),
+      free_category: String(s.raw.free_category ?? ""),
+      reg: s.code,
+      fee_start: String(s.raw.fee_start_month ?? "").slice(0, 7),
     });
+    setFeeHint("");
     setModal("edit");
+    // the month of the oldest monthly fee record: shown as a hint under Fee Start Month
+    supabase
+      .from("student_fees")
+      .select("period,due_date,fee_type")
+      .eq("student_id", s.raw.id)
+      .then(({ data }) => {
+        const yms = (data || [])
+          .filter((r: any) => /monthly|tuition/i.test(String(r.fee_type ?? "")))
+          .map((r: any) => (/^\d{4}-\d{2}$/.test(String(r.period ?? "")) ? String(r.period) : String(r.due_date ?? "").slice(0, 7)))
+          .filter((x: string) => /^\d{4}-\d{2}$/.test(x))
+          .sort();
+        if (yms.length) setFeeHint(new Date(yms[0] + "-01T12:00:00").toLocaleDateString("en-GB", { month: "long", year: "numeric" }));
+      });
   }
 
   async function saveEdit() {
@@ -330,8 +353,22 @@ export default function Students() {
       alert("Student name is required.");
       return;
     }
+    const regNo = editForm.reg.trim();
+    if (!regNo) {
+      alert("Registration No is required.");
+      return;
+    }
+    if (rows.some((x) => String(x.id) !== String(active.raw.id) && sameText(x.registration_number, regNo))) {
+      alert("Registration No " + regNo + " already belongs to another student. Please use a different number.");
+      return;
+    }
+    if (editForm.fee_start && !hasStartCol) {
+      alert("The students table has no Fee Start Month column yet. Please run the SQL: alter table public.students add column fee_start_month text;");
+      return;
+    }
     setBusy(true);
     const payload: Row = {
+      registration_number: regNo,
       [nameKey]: editForm.name.trim(),
       [fatherKey]: editForm.father.trim(),
       section: editForm.section.trim(),
@@ -341,6 +378,20 @@ export default function Students() {
       campus: seeAll ? editForm.campus : myCampus,
     };
     if (editForm.grade) payload[gradeKey] = editForm.grade;
+    if (hasStartCol) payload.fee_start_month = editForm.fee_start || null;
+    payload[phoneKey] = editForm.phone.trim();
+    // the monthly fee is changed only when a valid number is typed; an empty box leaves the old fee as it is
+    if (editForm.monthly_fee.trim() !== "") {
+      const fee = Number(editForm.monthly_fee);
+      if (!Number.isFinite(fee) || fee < 0) {
+        setBusy(false);
+        alert("Please enter a valid monthly fee.");
+        return;
+      }
+      payload.monthly_fee = fee;
+    }
+    if (active.raw && "discount_category" in active.raw) payload.discount_category = editForm.discount_category.trim() || null;
+    if (active.raw && "free_category" in active.raw) payload.free_category = editForm.free_category.trim() || null;
     const { data: saved, error } = await supabase.from("students").update(payload).eq("id", active.raw.id).select("id");
     setBusy(false);
     if (error) {
@@ -843,6 +894,35 @@ export default function Students() {
               <select className={field + " w-full"} value={editForm.status} onChange={(e) => setEditForm({ ...editForm, status: e.target.value })}>
                 {STATUSES.map((s) => <option key={s} value={s}>{s}</option>)}
               </select>
+            </div>
+            <div>
+              <label className="mb-1 block font-medium text-navy">Contact Number</label>
+              <input className={field + " w-full"} inputMode="tel" placeholder="0300-0000000" value={editForm.phone} onChange={(e) => setEditForm({ ...editForm, phone: e.target.value })} />
+            </div>
+            <div>
+              <label className="mb-1 block font-medium text-navy">Monthly Fee (Rs.)</label>
+              <input className={field + " w-full"} type="number" min="0" placeholder="Monthly fee" value={editForm.monthly_fee} onChange={(e) => setEditForm({ ...editForm, monthly_fee: e.target.value })} />
+            </div>
+            <div>
+              <label className="mb-1 block font-medium text-navy">Discount Fee Category</label>
+              <input className={field + " w-full"} placeholder="e.g. Sibling, Staff child (empty = none)" value={editForm.discount_category} onChange={(e) => setEditForm({ ...editForm, discount_category: e.target.value })} />
+            </div>
+            <div>
+              <label className="mb-1 block font-medium text-navy">Free Fee Category</label>
+              <input className={field + " w-full"} placeholder="e.g. Orphan, Teacher child (empty = none)" value={editForm.free_category} onChange={(e) => setEditForm({ ...editForm, free_category: e.target.value })} />
+            </div>
+            <div>
+              <label className="mb-1 block font-medium text-navy">Registration No</label>
+              <input className={field + " w-full"} value={editForm.reg} onChange={(e) => setEditForm({ ...editForm, reg: e.target.value })} />
+              <span className="mt-0.5 block text-[0.65rem] text-muted">Must be different from every other student.</span>
+            </div>
+            <div>
+              <label className="mb-1 block font-medium text-navy">Fee Start Month</label>
+              <input type="month" className={field + " w-full"} value={editForm.fee_start} disabled={!hasStartCol} onChange={(e) => setEditForm({ ...editForm, fee_start: e.target.value })} />
+              <span className="mt-0.5 block text-[0.65rem] text-muted">
+                {hasStartCol ? "The month from which this student's fees start." : "Column missing: run the SQL file first."}
+                {feeHint ? " First fee record: " + feeHint + "." : ""}
+              </span>
             </div>
             <div className="col-span-2">
               <label className="mb-1 block font-medium text-navy">Campus</label>

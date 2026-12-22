@@ -186,6 +186,9 @@ export function buildFeeRegister(students: any[], fees: any[], filters: Register
       const p = ymOf(r);
       if (p) first = Math.min(first, p.y * 12 + p.m);
     }
+    // a Fee Start Month saved on the student record decides the first month
+    const fsm = /^(\d{4})-(\d{2})/.exec(String(s.fee_start_month ?? ""));
+    if (fsm) first = Number(fsm[1]) * 12 + Number(fsm[2]);
     if (first !== Number.MAX_SAFE_INTEGER) {
       const start = year * 12 + 3; // March of the register year
       const naCount = Math.max(0, Math.min(12, first - start)); // months of this register year that come before the first fee month
