@@ -109,6 +109,32 @@ async function fetchNextRegNumber(gender: string): Promise<string> {
   return prefix + "-" + n;
 }
 
+// All roll numbers already used by students and applications (read page by page, 1000 rows at a time)
+async function fetchAllRolls(): Promise<string[]> {
+  const out: string[] = [];
+  for (const [table, col] of [["students", "roll_number"], ["applications", "roll_no"]] as const) {
+    for (let from = 0; ; from += 1000) {
+      const { data, error } = await supabase.from(table).select(col).range(from, from + 999);
+      if (error || !data) break;
+      for (const r of data as any[]) out.push(String(r[col] ?? "").trim());
+      if (data.length < 1000) break;
+    }
+  }
+  return out;
+}
+
+// Next roll number: 5 digits = the last two digits of the admission year + a 3 digit number (2026: 26001, 26002 ... 26999; 2027: 27001 ...).
+// It starts again from 001 every year and never repeats an existing roll number. Returns "" when the 999 numbers of the year are used up.
+function nextRoll(rolls: string[]): string {
+  const yy = String(new Date().getFullYear()).slice(-2);
+  const used = new Set(rolls);
+  let max = 0;
+  for (const v of rolls) if (new RegExp("^" + yy + "\\d{3}$").test(v)) max = Math.max(max, Number(v.slice(2)));
+  let n = max + 1;
+  while (n <= 999 && used.has(yy + String(n).padStart(3, "0"))) n++;
+  return n > 999 ? "" : yy + String(n).padStart(3, "0");
+}
+
 const emptyForm = {
   name: "", date_of_birth: "", gender: "", cnic: "", mobile_number: "", email: "", previous_school: "",
   grade: "", section: "", campus: "", branch: "Pattoki", admission_type: "", roll_no: "", session_year: "",
@@ -213,6 +239,15 @@ export default function NewApplication() {
     fetchNextAppNumber().then(setAppId);
   }, []);
 
+  // the roll number fills itself (and again after Reset)
+  const [rolls, setRolls] = useState<string[] | null>(null);
+  useEffect(() => {
+    fetchAllRolls().then(setRolls);
+  }, []);
+  useEffect(() => {
+    if (rolls && !form.roll_no) setForm((prev) => (prev.roll_no ? prev : { ...prev, roll_no: nextRoll(rolls) }));
+  }, [rolls, form.roll_no]);
+
   // when the gender is chosen, the next number in the sequence is shown with F (girl) or M (boy)
   useEffect(() => {
     if (!form.gender) return;
@@ -293,8 +328,18 @@ export default function NewApplication() {
   }
 
   // saves the application, the student, the fee records and shows the challan
-  async function persistApplication(data: typeof emptyForm, campusName: string, fees: Fees): Promise<boolean> {
+  async function persistApplication(data0: typeof emptyForm, campusName: string, fees: Fees): Promise<boolean> {
     setSaving(true);
+    // read the roll numbers again, in case another student was added in the meantime
+    const freshRolls = await fetchAllRolls();
+    const rollToSave = !data0.roll_no || freshRolls.includes(data0.roll_no) ? nextRoll(freshRolls) : data0.roll_no;
+    if (!rollToSave) {
+      setSaving(false);
+      alert("All 999 roll numbers of this year are used.");
+      return false;
+    }
+    if (data0.roll_no && rollToSave !== data0.roll_no) alert("Roll number " + data0.roll_no + " was just taken by another student, so " + rollToSave + " is used instead.");
+    const data = { ...data0, roll_no: rollToSave };
     const gross = sumFees(fees);
     const concessionAmount = calcConcession(discountOn ? data.special_category : "", data.discount_percent, gross);
     const dob = data.date_of_birth ? toISODate(data.date_of_birth) : null;
@@ -560,6 +605,8 @@ export default function NewApplication() {
   function addAnother() {
     setChallan(null);
     setApprovalNote("");
+    setRolls(null);
+    fetchAllRolls().then(setRolls);
     resetForm();
     fetchNextAppNumber().then(setAppId);
   }
@@ -788,7 +835,10 @@ export default function NewApplication() {
                 </select>
               </div>
             </div>
-            {text("roll_no", "Roll No. (if any)", "Enter roll number")}
+            <div>
+              <label className={label}>Roll No.</label>
+              <div className={field + " bg-slate-50"}><input className={input + " font-semibold text-navy"} placeholder="Generating..." value={form.roll_no} readOnly /></div>
+            </div>
             <div>
               <label className={label}>Admission Session / Year *</label>
               <div className={field + (currentYear ? " bg-slate-50" : "")}>

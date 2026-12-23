@@ -3,7 +3,7 @@
 
 import { useState, useEffect, useMemo } from "react";
 import Link from "next/link";
-import { Bell, Building2, Calendar, ChevronDown, Zap, FileText, User, Users, Wallet, Receipt, Lock, X, Search, PlusCircle, Printer, Scale } from "lucide-react";
+import { Bell, Building2, Calendar, ChevronDown, Zap, FileText, User, Users, Wallet, Receipt, Lock, X, Search, PlusCircle, Printer, Scale, UserRound } from "lucide-react";
 import { campuses } from "@/components/campusData";
 import { supabase } from "@/components/supabaseClient";
 import { GRADES, normGrade } from "@/components/gradeData";
@@ -42,6 +42,7 @@ const ROUTES = {
   feeMonths: "/fee-management/student-months",
   addExpense: "/ledger/new",
   studentList: "/student-list",
+  feeStatus: "/fee-management/status",
 };
 
 const norm = (v: unknown) => String(v ?? "").trim().toLowerCase();
@@ -950,6 +951,14 @@ export default function Dashboard() {
                   <div>
                     <b className="block text-xs text-navy">Student List</b>
                     <small className="block text-[0.65rem] leading-tight text-slate-700">Add, view, edit or manage students.</small>
+                  </div>
+                </Link>
+                {/* 5) Student Fee Status (from Fee Management) */}
+                <Link href={ROUTES.feeStatus} className="flex items-center gap-3 rounded-lg bg-sky-50 p-3 text-left">
+                  <span className="grid size-10 shrink-0 place-items-center rounded-lg bg-sky-600 text-white"><UserRound className="size-5" /></span>
+                  <div>
+                    <b className="block text-xs text-navy">Student Fee Status</b>
+                    <small className="block text-[0.65rem] leading-tight text-slate-700">Check fee status by student ID.</small>
                   </div>
                 </Link>
               </div>
