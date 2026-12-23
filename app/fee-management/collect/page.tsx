@@ -542,7 +542,7 @@ function FamilyCollect({ students, seeAll, recvCampus, chooseRecvCampus }: { stu
       }
     }
     setPrinted(true);
-    setTimeout(() => window.print(), 400);
+    setTimeout(() => window.print(), 900);
   }
 
   // step 3: the slips are printed, so now the payments are saved (one receipt per child)
@@ -1475,7 +1475,7 @@ export default function CollectFee() {
       }
     }
     setPrintStarted(true);
-    setTimeout(() => window.print(), 400); // lets the voucher number appear on the challan first
+    setTimeout(() => window.print(), 900); // lets the voucher number appear on the challan first
   }
 
   // ---------- Step 3: the challan is printed, so now the payment is saved ----------

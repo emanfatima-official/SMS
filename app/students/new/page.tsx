@@ -64,14 +64,16 @@ async function fetchAllRolls(): Promise<string[]> {
   return out;
 }
 
-// Next roll number: 4 digits, one more than the highest 4-digit roll number in use (first one is 1001). It never repeats an existing one.
+// Next roll number: 5 digits = the last two digits of the admission year + a 3 digit number (2026: 26001, 26002 ... 26999; 2027: 27001 ...).
+// It starts again from 001 every year and never repeats an existing roll number. Returns "" when the 999 numbers of the year are used up.
 function nextRoll(rolls: string[]): string {
+  const yy = String(new Date().getFullYear()).slice(-2);
   const used = new Set(rolls);
-  let max = 1000;
-  for (const v of rolls) if (/^\d{4}$/.test(v)) max = Math.max(max, Number(v));
+  let max = 0;
+  for (const v of rolls) if (new RegExp("^" + yy + "\\d{3}$").test(v)) max = Math.max(max, Number(v.slice(2)));
   let n = max + 1;
-  while (used.has(String(n))) n++;
-  return String(n);
+  while (n <= 999 && used.has(yy + String(n).padStart(3, "0"))) n++;
+  return n > 999 ? "" : yy + String(n).padStart(3, "0");
 }
 
 const emptyForm = {
@@ -182,6 +184,11 @@ export default function NewStudent() {
     // check again just before saving: another person may have used this roll number a moment ago
     const freshRolls = await fetchAllRolls();
     const rollToSave = freshRolls.includes(form.roll_number) || !form.roll_number ? nextRoll(freshRolls) : form.roll_number;
+    if (!rollToSave) {
+      setSaving(false);
+      alert("All 999 roll numbers of this year are used.");
+      return;
+    }
     const { data: savedRows, error } = await supabase.from("students").insert({
       name: form.name.trim(),
       father: form.father.trim(),

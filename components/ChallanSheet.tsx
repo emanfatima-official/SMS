@@ -44,7 +44,7 @@ export interface ChallanData {
 
 // the big slip (1 or 2 copies): how much larger the letters are than the small slip, and how tall each copy is on the paper
 const BIG_SCALE = 1.0;
-const BIG_HEIGHT_MM = 165;
+const BIG_HEIGHT_MM = 188; // the slip fills the A5 / A4-landscape page (about 194mm usable height)
 
 const COPIES = [
   {
@@ -163,14 +163,14 @@ export default function ChallanSheet({ data, copies = 3, hideRoll = false }: { d
   // the details at the top: big slip = 4 or 5 lines of two columns, small slip = one detail per line (as before)
   const pairs: [string, string, string, string][] = [
     ["Registration No", data.registrationNo || "-", "Challan No.", data.no],
-    ["Student Name", data.studentName, "Father Name", data.fatherName || "-"],
+    ["Student Name", data.studentName, "", ""],
     ["Class", classText, "Campus", data.campusLabel ? campusText(data.campusLabel) : "-"],
     ["Due Date", fmtDate(data.dueDate), data.paidDate ? "Payment Date" : "", data.paidDate ? fmtDate(data.paidDate) : ""],
   ];
   if (data.receivedAt || data.payMode) {
     pairs.push([data.receivedAt ? "Received At" : "", data.receivedAt ? campusText(data.receivedAt) : "", data.payMode ? "Payment Mode" : "", data.payMode || ""]);
   }
-  if (data.tokenNo) pairs.push(["Token No", String(data.tokenNo), "Slip Time", tokenTimeText(data.tokenTime) || "-"]);
+  // (the Token No and the time are already shown in the title bar of the big slip)
   if (!hideRoll) pairs.push(["Roll No", data.rollNo || "-", "", ""]);
 
   const infoRows: string[][] = [
@@ -184,13 +184,14 @@ export default function ChallanSheet({ data, copies = 3, hideRoll = false }: { d
   }
   if (!hideRoll) infoRows.push(["Roll No", data.rollNo || "-"]);
   infoRows.push(["Class", classText]);
-  infoRows.push(["Father Name", data.fatherName || "-"]);
   infoRows.push(["Due Date", fmtDate(data.dueDate)]);
   if (data.paidDate) infoRows.push(["Payment Date", fmtDate(data.paidDate)]);
   if (data.receivedAt) infoRows.push(["Received At", campusText(data.receivedAt)]);
   if (data.payMode) infoRows.push(["Payment Mode", data.payMode]);
 
-  const cellPad = big ? "0.2rem 0.4rem" : undefined;
+  const cellPad = big ? "0.3rem 0.45rem" : undefined;
+  // the Registration No and the Student Name lines are bigger and bold, so they are easy to see
+  const strong = (label: string) => label === "Registration No" || label === "Student Name";
 
   return (
     <>
@@ -240,12 +241,9 @@ export default function ChallanSheet({ data, copies = 3, hideRoll = false }: { d
                   </div>
                 </div>
                 {/* the three campuses with their phone numbers, in one line */}
-                <p className="mt-1.5 text-center leading-tight text-slate-600" style={fs(copies >= 3 ? 0.5 : 0.6)}>
+                <p className="mt-1.5 text-center font-semibold leading-tight text-slate-700" style={fs(copies === 1 ? 0.68 : copies === 2 ? 0.5 : 0.45)}>
                   <span className="block whitespace-nowrap">
-                    {CAMPUS_PHONES.slice(0, 2).map((p) => `${p.name}: ${p.phone}`).join(" | ")}
-                  </span>
-                  <span className="block whitespace-nowrap">
-                    {CAMPUS_PHONES.slice(2).map((p) => `${p.name}: ${p.phone}`).join(" | ")}
+                    {CAMPUS_PHONES.map((p) => `${p.name}: ${p.phone}`).join(" | ")}
                   </span>
                 </p>
               </div>
@@ -253,29 +251,34 @@ export default function ChallanSheet({ data, copies = 3, hideRoll = false }: { d
               <h4 className="my-2 text-center font-bold text-navy" style={fs(1)}>FEE CHALLAN</h4>
 
               {big ? (
-                <table className="w-full border-collapse text-navy" style={{ ...fs(0.72), tableLayout: "fixed" }}>
+                <table className="w-full border-collapse text-navy" style={{ ...fs(0.76), tableLayout: "fixed" }}>
                   <colgroup>
-                    <col style={{ width: "20%" }} />
-                    <col style={{ width: "30%" }} />
-                    <col style={{ width: "20%" }} />
-                    <col style={{ width: "30%" }} />
+                    <col style={{ width: "27%" }} />
+                    <col style={{ width: "27%" }} />
+                    <col style={{ width: "22%" }} />
+                    <col style={{ width: "24%" }} />
                   </colgroup>
                   <tbody>
-                    {pairs.map((p, i) => (
-                      <tr key={i}>
-                        <td className="border border-blue-200 bg-blue-50 font-semibold" style={{ padding: cellPad }}>{p[0]}</td>
-                        <td className="border border-blue-200 font-medium" style={{ padding: cellPad, wordBreak: "break-word" }}>{p[1]}</td>
-                        <td className="border border-blue-200 bg-blue-50 font-semibold" style={{ padding: cellPad }}>{p[2]}</td>
-                        <td className="border border-blue-200 font-medium" style={{ padding: cellPad, wordBreak: "break-word" }}>{p[3]}</td>
-                      </tr>
-                    ))}
+                    {pairs.map((p, i) => {
+                      const st = strong(p[0]);
+                      const big1: CSSProperties = st ? { fontSize: 0.95 * k + "rem", fontWeight: 800 } : { fontWeight: 600 };
+                      const wide = !p[2] && !p[3];
+                      return (
+                        <tr key={i}>
+                          <td className="whitespace-nowrap border border-blue-200 bg-blue-50" style={{ padding: cellPad, ...big1 }}>{p[0]}</td>
+                          <td className="border border-blue-200" colSpan={wide ? 3 : 1} style={{ padding: cellPad, wordBreak: "break-word", ...big1 }}>{p[1]}</td>
+                          {!wide && <td className="whitespace-nowrap border border-blue-200 bg-blue-50 font-semibold" style={{ padding: cellPad }}>{p[2]}</td>}
+                          {!wide && <td className="border border-blue-200 font-semibold" style={{ padding: cellPad, wordBreak: "break-word" }}>{p[3]}</td>}
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               ) : (
                 <table className="w-full text-[0.72rem] text-navy">
                   <tbody>
                     {infoRows.map(([kk, v]) => (
-                      <tr key={kk}>
+                      <tr key={kk} className={strong(kk) ? "font-extrabold" : ""} style={strong(kk) ? { fontSize: "0.82rem" } : undefined}>
                         <td className="w-24 py-0.5">{kk}</td>
                         <td className="w-3">:</td>
                         <td>{v}</td>
@@ -286,7 +289,7 @@ export default function ChallanSheet({ data, copies = 3, hideRoll = false }: { d
               )}
 
               {/* the fee: bigger on the big slip */}
-              <table className="mt-2 w-full border border-blue-300 text-navy" style={fs(0.72)}>
+              <table className="mt-2 w-full border border-blue-300 font-semibold text-navy" style={fs(0.78)}>
                 <thead>
                   <tr className="bg-blue-100">
                     <th className="w-10 border border-blue-300 px-1 text-left font-semibold" style={{ paddingTop: big ? 5 : 2, paddingBottom: big ? 5 : 2 }}>S.No.</th>
@@ -316,7 +319,7 @@ export default function ChallanSheet({ data, copies = 3, hideRoll = false }: { d
                   ) : null}
                 </tbody>
               </table>
-              <p className="mt-1 text-center text-navy" style={fs(0.62)}>({inWords(data.total)})</p>
+              <p className="mt-1 text-center font-semibold text-navy" style={fs(0.7)}>({inWords(data.total)})</p>
               {data.adjustment && (
                 <div className="mt-1 text-center leading-tight text-slate-600" style={fs(0.58)}>
                   <div>
@@ -350,7 +353,7 @@ export default function ChallanSheet({ data, copies = 3, hideRoll = false }: { d
               </div>
 
               <div className="mt-2 flex items-end justify-between gap-3">
-                <div className="text-navy" style={fs(0.6)}>
+                <div className="font-medium text-navy" style={fs(0.66)}>
                   <b>{c.head}</b>
                   <ul className="mt-0.5 list-disc pl-3 text-brand">
                     {c.notes.map((n) => <li key={n}>{n}</li>)}
