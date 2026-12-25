@@ -38,7 +38,7 @@ export default function TeacherAttendanceMark() {
     // who is logged in: the admin marks every campus, a campus user marks only their own campus
   const { profile, isAdmin, campus: myCampus, ownsCampus } = useProfile();
   const [campusSel, setCampusSel] = useState<string | null>(null);
-  const campus = campusSel ?? myCampus; // shuru mein apna campus, baad mein koi bhi dekh sakte hain
+  const campus = campusSel ?? (/^\s*all\b/i.test(myCampus || "") ? "" : myCampus); 
   const [gender, setGender] = useState("");
     const [typeSel, setTypeSel] = useState("");
   const [date, setDate] = useState("");
@@ -60,7 +60,7 @@ export default function TeacherAttendanceMark() {
 
   useEffect(() => {
     // wait until we know who is logged in
-    if (!isAdmin && !myCampus) return;
+    
     Promise.all([supabase.from("teachers").select("*"), supabase.from("staff").select("*")]).then(([t, s]) => {
     if (t.error) console.log(t.error);
     if (s.error) console.log(s.error);
@@ -88,7 +88,7 @@ export default function TeacherAttendanceMark() {
 
     useEffect(() => {
     if (!date) return;
-    if (!isAdmin && !myCampus) return;
+
     setMarks({});
     loadExisting(date);
     // eslint-disable-next-line react-hooks/exhaustive-deps

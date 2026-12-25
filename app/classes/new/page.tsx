@@ -96,11 +96,15 @@ const GRADE_9_10 = [
   "Home Economics",
 ];
 
+// the classes are named with words (One, Two ... Ten), so the words are turned into numbers
+const GRADE_WORDS: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12 };
+
 function subjectsForGrade(grade: string): string[] {
   const g = grade.trim().toLowerCase();
   if (!g) return [];
   const m = g.match(/(\d+)/);
-  const n = m ? parseInt(m[1], 10) : 0;
+  const word = g.split(/[\s-]+/).map((w) => GRADE_WORDS[w]).find(Boolean);
+  const n = m ? parseInt(m[1], 10) : word || 0;
   if (!n) return PRE_PRIMARY; // P.G, Nursery, Prep
   if (n <= 2) return GRADE_1_2;
   if (n <= 5) return GRADE_3_5;
@@ -122,7 +126,9 @@ const makeEmptyForm = () => ({ name: "", grade: "", section: "", academicYear: c
 export default function NewClass() {
   const router = useRouter();
   // who is logged in: the admin chooses a campus, a campus user is locked to their own campus
-  const { isAdmin, campus: myCampus } = useProfile();
+  const { profile, isAdmin, campus: myCampus } = useProfile();
+  // the admin and the All-Campuses account can choose any campus
+  const seeAll = isAdmin || (!!profile && (!myCampus || /^all\b/i.test(myCampus)));
 
   const [form, setForm] = useState(makeEmptyForm);
   const [selectedSubjects, setSelectedSubjects] = useState<string[]>([]);
@@ -133,7 +139,7 @@ export default function NewClass() {
   const [teacherRows, setTeacherRows] = useState<{ name: string; campus: string }[]>([]);
 
   // the campus this class will belong to
-  const targetCampus = isAdmin ? form.campus : myCampus;
+  const targetCampus = seeAll ? form.campus : myCampus;
 
   useEffect(() => {
     supabase.from("classes").select("section, teacher, campus").then(({ data, error }) => {
@@ -250,7 +256,7 @@ export default function NewClass() {
     setSaving(true);
     const code = gradeShort(form.grade) + section;
     const color = colors[GRADES.indexOf(form.grade) % colors.length];
-    const { error } = await supabase.from("classes").insert({
+    const { data: saved, error } = await supabase.from("classes").insert({
       code,
       name: form.name,
       grade: form.grade,
@@ -262,10 +268,14 @@ export default function NewClass() {
       status: "Active",
       color,
       campus: targetCampus,
-    });
+    }).select("id");
     setSaving(false);
     if (error) {
       alert("Could not save: " + error.message);
+      return;
+    }
+    if (!saved || saved.length === 0) {
+      alert("Not saved: the database did not allow this change (permission / RLS).");
       return;
     }
     router.push("/classes");
@@ -299,9 +309,9 @@ export default function NewClass() {
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className={label}>Campus *</label>
-                <div className={field + (isAdmin ? "" : " bg-slate-50")}>
+                <div className={field + (seeAll ? "" : " bg-slate-50")}>
                   <Building2 className="size-3.5 text-slate-700" />
-                  {isAdmin ? (
+                  {seeAll ? (
                     <select className={input} value={form.campus} onChange={(e) => changeCampus(e.target.value)}>
                       <option value="">Select campus</option>
                       {campusList.map((c) => (

@@ -264,7 +264,8 @@ function FamilyCollect({ students, seeAll, recvCampus, chooseRecvCampus }: { stu
   const [kidFee, setKidFee] = useState<Record<string, number>>({}); // the monthly fee of every child
   const [collectedAt, setCollectedAt] = useState<Record<string, string>>({});
   const [offKids, setOffKids] = useState<string[]>([]); // children that are unticked
-  const [openKids, setOpenKids] = useState<string[]>([]); // children whose fee details are opened (all closed at first)
+  const [detailFor, setDetailFor] = useState<string | null>(null); // the child whose full fee detail window is open
+  const [addBy, setAddBy] = useState<Record<string, { y: string; m: string }>>({}); // "Add month" choice of each child
   const [offFees, setOffFees] = useState<string[]>([]); // fee rows that are unticked
   const [extraBy, setExtraBy] = useState<Record<string, string[]>>({}); // advance months of each child (not saved yet)
   const [rowRemarks, setRowRemarks] = useState<Record<string, string>>({}); // remark of each pending fee row
@@ -389,7 +390,7 @@ function FamilyCollect({ students, seeAll, recvCampus, chooseRecvCampus }: { stu
     if (!c) return setErr("Please enter a family code.");
     const list = students.filter((s) => sameText(s.family_code, c));
     setOpenCode(c);
-    setOpenKids([]);
+    setDetailFor(null);
     resetEntries();
     if (list.length === 0) {
       setFeesBy({});
@@ -418,6 +419,22 @@ function FamilyCollect({ students, seeAll, recvCampus, chooseRecvCampus }: { stu
       return n;
     });
     setAddMon("");
+  }
+
+  // receive the fee of one more month (for example the third month) for ONE child
+  function addMonthFor(s: any) {
+    const id = String(s.id);
+    const m = addBy[id]?.m || "";
+    const y = addBy[id]?.y || String(thisYear);
+    const ym = `${y}-${m}`;
+    setErr("");
+    if (!m) return setErr(`Please choose a month for ${nameOf(s)} first.`);
+    if ((kidFee[id] || 0) <= 0) return setErr(`The monthly fee of ${nameOf(s)} is not set.`);
+    const have = (feesBy[id] || []).find((r) => isMonthly(r) && monthKey(r) === ym);
+    if (have) return setErr(`${ymText(ym)} already exists for ${nameOf(s)} (${pendingOf(have) > 0 ? "it is already in the list" : "it is already paid"}).`);
+    if ((extraBy[id] || []).includes(ym)) return setErr(`${ymText(ym)} is already added for ${nameOf(s)}.`);
+    setExtraBy((p) => ({ ...p, [id]: [...(p[id] || []), ym].sort() }));
+    setAddBy((p) => ({ ...p, [id]: { y, m: "" } }));
   }
 
   // the Partial Payment window of one child
@@ -651,6 +668,55 @@ function FamilyCollect({ students, seeAll, recvCampus, chooseRecvCampus }: { stu
           .fam-slip #challan-print { position: static !important; }
         }
       `}</style>
+      {detailFor && (() => {
+        const ds = members.find((x) => String(x.id) === detailFor);
+        if (!ds) return null;
+        const recs = [...(feesBy[detailFor] || [])].sort((a, b) => String(a.period || a.due_date || a.created_at || "").localeCompare(String(b.period || b.due_date || b.created_at || "")));
+        const tAmt = recs.reduce((t, r) => t + amountOf(r), 0);
+        const tPaid = recs.reduce((t, r) => t + paidOf(r), 0);
+        const tPend = recs.reduce((t, r) => t + pendingOf(r), 0);
+        return (
+          <div className="fixed inset-0 z-50 grid place-items-center bg-black/40 p-4" onClick={() => setDetailFor(null)}>
+            <div className="max-h-[85vh] w-full max-w-3xl overflow-y-auto rounded-xl bg-white p-4 shadow-xl" onClick={(e) => e.stopPropagation()}>
+              <div className="mb-2 flex items-start gap-3">
+                <div className="mr-auto">
+                  <h3 className="text-base font-semibold text-navy">{nameOf(ds)} - Fee Detail</h3>
+                  <p className="text-xs text-slate-700">Reg {ds.registration_number || "-"} | {[normGrade(ds.grade), ds.section].filter(Boolean).join(" - ") || "-"} | {campusText(ds.campus) || "-"}</p>
+                </div>
+                <button type="button" onClick={() => setDetailFor(null)} className="rounded-lg border border-slate-300 px-3 py-1 text-xs text-navy hover:bg-slate-50">Close</button>
+              </div>
+              <div className="mb-2 grid grid-cols-3 gap-2 text-xs">
+                <div className="rounded-lg bg-slate-50 p-2">Total <b className="block text-sm text-navy">{money(tAmt)}</b></div>
+                <div className="rounded-lg bg-emerald-50 p-2">Paid <b className="block text-sm text-emerald-700">{money(tPaid)}</b></div>
+                <div className="rounded-lg bg-red-50 p-2">Pending <b className="block text-sm text-red-600">{money(tPend)}</b></div>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="bg-blue-50 text-brand">
+                      {["Fee", "Amount", "Paid", "Pending", "Payment Date", "Received At", "Status"].map((h) => <th key={h} className="whitespace-nowrap px-2 py-1.5 font-normal">{h}</th>)}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {recs.length === 0 && <tr><td colSpan={7} className="p-4 text-center text-muted">No fee record for this child.</td></tr>}
+                    {recs.map((r) => (
+                      <tr key={String(r.id)} className="border-b border-slate-100">
+                        <td className="px-2 py-1.5">{rowName(r)}</td>
+                        <td className="px-2 py-1.5">{money(amountOf(r))}</td>
+                        <td className="px-2 py-1.5 text-emerald-700">{money(paidOf(r))}</td>
+                        <td className="px-2 py-1.5 text-red-600">{pendingOf(r) > 0 ? money(pendingOf(r)) : "-"}</td>
+                        <td className="whitespace-nowrap px-2 py-1.5">{paidOf(r) > 0 && r.paid_date ? fmtDate(r.paid_date) : "-"}</td>
+                        <td className="px-2 py-1.5">{paidOf(r) > 0 ? campusText(collectedAt[String(r.receipt_no)] || (r.receipt_no ? r.campus : "")) || "-" : "-"}</td>
+                        <td className="px-2 py-1.5"><span className={"rounded-md px-2 py-0.5 " + statusPill(statusLabel(r))}>{statusLabel(r)}</span></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
       <button type="button" onClick={() => setOpen((v) => !v)} className="flex w-full items-center justify-between text-left">
         <span className="flex items-center gap-2 text-base font-semibold text-navy">
           <Users className="size-5 text-brand" /> Family Fee Collection (Brothers &amp; Sisters)
@@ -661,7 +727,7 @@ function FamilyCollect({ students, seeAll, recvCampus, chooseRecvCampus }: { stu
       {open && (
         <div className="mt-3 flex flex-col gap-3">
           <p className="text-xs text-slate-700">
-            Enter the family code (like F211). Only the children of that family appear, even from different campuses. Each child has the same fee table as the normal Collect Fee: tick the months, write remarks, use Partial or add another month. One slip is printed per child, and the payments are saved after the print.
+            Enter the family code (like F211). Only the children of that family appear, even from different campuses. Each child shows only the pending months: tick the months, write remarks, use Partial, or add one more month for that child. Press Detail to see all the fees of a child. One slip is printed per child, and the payments are saved after the print.
           </p>
           <div className="flex flex-wrap items-end gap-3">
             <label className="flex flex-col gap-1 text-xs text-navy">Family Code
@@ -681,7 +747,6 @@ function FamilyCollect({ students, seeAll, recvCampus, chooseRecvCampus }: { stu
               <div className="flex flex-col gap-3">
                 {members.map((s) => {
                   const id = String(s.id);
-                  const shown = shownOfKid(s);
                   const pend = pendingOfKid(s);
                   const canCollect = canCollectKid(s);
                   const fee = kidFee[id] || 0;
@@ -707,10 +772,10 @@ function FamilyCollect({ students, seeAll, recvCampus, chooseRecvCampus }: { stu
                         {!s.is_free && (
                           <button
                             type="button"
-                            onClick={() => setOpenKids((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]))}
+                            onClick={() => setDetailFor(id)}
                             className="shrink-0 rounded-lg border border-brand px-3 py-1.5 text-xs font-medium text-brand hover:bg-blue-50"
                           >
-                            {openKids.includes(id) ? "Hide fees \u25B2" : "View fees \u25BC"}
+                            Detail
                           </button>
                         )}
                         <div className="shrink-0 text-right text-sm font-semibold text-navy">
@@ -719,21 +784,20 @@ function FamilyCollect({ students, seeAll, recvCampus, chooseRecvCampus }: { stu
                         </div>
                       </div>
 
-                      {openKids.includes(id) && (
                       <>
                       {!s.is_free && (
-                        shown.length === 0 ? (
-                          <div className="mt-2 p-3 text-center text-xs text-muted">No monthly fee record for this child.</div>
+                        pend.length === 0 ? (
+                          <div className="mt-2 p-3 text-center text-xs text-muted">No pending fee for this child. You can add a month below.</div>
                         ) : (
                           <div className="mt-2 overflow-x-auto">
                             <table className="w-full text-left text-xs">
                               <thead>
                                 <tr className="bg-blue-50 text-brand">
-                                  {["", "Fee Month", "Amount", "Payment Date", "Campus", "Status", "Remarks"].map((h) => <th key={h || "tick"} className="whitespace-nowrap px-2 py-1.5 font-normal">{h}</th>)}
+                                  {["", "Fee Month", "Amount", "Status", "Remarks"].map((h) => <th key={h || "tick"} className="whitespace-nowrap px-2 py-1.5 font-normal">{h}</th>)}
                                 </tr>
                               </thead>
                               <tbody>
-                                {shown.map((r) => (
+                                {pend.map((r) => (
                                   <tr key={String(r.id)} className={"border-b " + (isMonthly(r) && monthKey(r) === currentYm ? "border-amber-300 bg-amber-100/70 font-semibold" : "border-slate-100")}>
                                     <td className="px-2 py-2">
                                       {canCollect && pendingOf(r) > 0 ? (
@@ -769,10 +833,6 @@ function FamilyCollect({ students, seeAll, recvCampus, chooseRecvCampus }: { stu
                                         <span className="block text-[0.65rem] text-red-500">Pending {money(pendingOf(r))}</span>
                                       )}
                                     </td>
-                                    <td className="whitespace-nowrap px-2 py-2">{paidOf(r) > 0 && r.paid_date ? fmtDate(r.paid_date) : "-"}</td>
-                                    <td className="px-2 py-2">
-                                      {paidOf(r) > 0 ? campusText(collectedAt[String(r.receipt_no)] || (r.receipt_no ? r.campus : "")) || "-" : "-"}
-                                    </td>
                                     <td className="px-2 py-2"><span className={"rounded-md px-2 py-0.5 " + statusPill(statusLabel(r))}>{statusLabel(r)}</span></td>
                                     <td className="px-2 py-2 text-slate-700">
                                       {canCollect && pendingOf(r) > 0 ? (
@@ -799,6 +859,22 @@ function FamilyCollect({ students, seeAll, recvCampus, chooseRecvCampus }: { stu
                             </table>
                           </div>
                         )
+                      )}
+
+                      {!s.is_free && canCollect && !previewing && fee > 0 && (
+                        <div className="mt-2 flex flex-wrap items-center gap-2">
+                          <span className="text-xs text-navy">Add month:</span>
+                          <select className={input + " py-1.5"} value={addBy[id]?.m || ""} onChange={(e) => setAddBy((p) => ({ ...p, [id]: { y: p[id]?.y || String(thisYear), m: e.target.value } }))}>
+                            <option value="">Month</option>
+                            {monthNames.map((m, i) => <option key={m} value={String(i + 1).padStart(2, "0")}>{m}</option>)}
+                          </select>
+                          <select className={input + " py-1.5"} value={addBy[id]?.y || String(thisYear)} onChange={(e) => setAddBy((p) => ({ ...p, [id]: { y: e.target.value, m: p[id]?.m || "" } }))}>
+                            {yearOptions.map((y) => <option key={y} value={y}>{y}</option>)}
+                          </select>
+                          <button type="button" onClick={() => addMonthFor(s)} className="rounded-lg border border-brand px-3 py-1.5 text-xs font-medium text-brand hover:bg-blue-50">
+                            Add Month
+                          </button>
+                        </div>
                       )}
 
                       {!s.is_free && canCollect && pend.length > 0 && (
@@ -828,7 +904,6 @@ function FamilyCollect({ students, seeAll, recvCampus, chooseRecvCampus }: { stu
                         </div>
                       )}
                       </>
-                      )}
                     </div>
                   );
                 })}
@@ -838,7 +913,7 @@ function FamilyCollect({ students, seeAll, recvCampus, chooseRecvCampus }: { stu
               {!previewing && (
                 <div className="flex flex-wrap items-end gap-3 rounded-lg border border-dashed border-slate-300 p-3">
                   <label className="flex flex-col gap-1 text-xs text-navy">
-                    Add another month
+                    Add the same month for all the children
                     <span className="flex gap-2">
                       <select className={input + " py-2"} value={addMon} onChange={(e) => setAddMon(e.target.value)}>
                         <option value="">Month</option>

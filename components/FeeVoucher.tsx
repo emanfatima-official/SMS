@@ -34,7 +34,7 @@ export interface VoucherData {
   className: string;
   section?: string;
   dueDate: string; // YYYY-MM-DD
-  paymentDate?: string; // YYYY-MM-DD: the date the challan is made / the fee is paid
+  paymentDate?: string; // YYYY-MM-DD: printed as the "Issue Date" (the date the challan is made)
   feeMonth: string; // like "Dec-26"
   feeMonthName: string; // like "December"
   tuitionFee: number;
@@ -227,10 +227,10 @@ export function VoucherCard({
             <V style={left}>{data.campus ? fixSpelling(data.campus) : "-"}</V>
           </tr>
           <tr>
+            <L>Issue Date</L>
+            <V style={left}>{data.paymentDate ? voucherDate(data.paymentDate) : "-"}</V>
             <L>Due Date</L>
             <V style={left}>{voucherDate(data.dueDate)}</V>
-            <L>Payment Date</L>
-            <V style={left}>{data.paymentDate ? voucherDate(data.paymentDate) : "-"}</V>
           </tr>
           {(data.issuedAt || data.payMode) && (
             <tr>

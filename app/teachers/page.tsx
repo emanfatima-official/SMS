@@ -243,6 +243,8 @@ export default function TeacherDashboard() {
   const campusChoices = campuses;
 
   const [gender, setGender] = useState("");
+  // the subject chosen in the Teachers List ("" = all subjects)
+  const [subjectSel, setSubjectSel] = useState("");
   const [fromDate, setFromDate] = useState("");
   const [toDate, setToDate] = useState("");
   const [showRange, setShowRange] = useState(false);
@@ -284,7 +286,7 @@ export default function TeacherDashboard() {
 
   useEffect(() => {
     setPage(1);
-  }, [campus, gender, fromDate, toDate, search, perPage, listTab]);
+  }, [campus, gender, fromDate, toDate, search, perPage, listTab, subjectSel]);
 
   // ---------- Detect real column names ----------
   const sample = rows[0];
@@ -358,8 +360,13 @@ export default function TeacherDashboard() {
   const q = search.trim().toLowerCase();
   const teacherCount = allPeople.filter((t) => t.kind === "Teacher").length;
   const staffCount = allPeople.filter((t) => t.kind === "Staff").length;
+  // a teacher may have more than one subject written like "Maths, Physics", so every subject is a separate choice
+  const subjectsOf = (t: Teacher) => t.subject.split(/[,/&;]+/).map((x) => x.trim()).filter(Boolean);
+  const subjectChoices = Array.from(
+    new Map(allPeople.filter((t) => t.kind === "Teacher").flatMap(subjectsOf).map((x) => [x.toLowerCase(), x] as [string, string])).values()
+  ).sort((a, b) => a.localeCompare(b));
   const filtered = allPeople.filter(
-    (t) => t.kind === listTab && (!q || [t.name, t.empId, t.designation, t.subject, String(t.raw.phone ?? "")].some((v) => v.toLowerCase().includes(q)))
+    (t) => t.kind === listTab && (listTab !== "Teacher" || !subjectSel || subjectsOf(t).some((x) => x.toLowerCase() === subjectSel.toLowerCase())) && (!q || [t.name, t.empId, t.designation, t.subject, String(t.raw.phone ?? "")].some((v) => v.toLowerCase().includes(q)))
   );
   const totalPages = Math.max(1, Math.ceil(filtered.length / perPage));
   const currentPage = Math.min(page, totalPages);
@@ -758,6 +765,14 @@ export default function TeacherDashboard() {
                 </button>
               ))}
             </div>
+            {listTab === "Teacher" && (
+              <div className={field + " flex items-center gap-2"}>
+                <select className="bg-transparent text-[0.7rem] text-navy outline-none" value={subjectSel} onChange={(e) => setSubjectSel(e.target.value)} aria-label="Filter by subject">
+                  <option value="">All Subjects</option>
+                  {subjectChoices.map((x) => <option key={x} value={x}>{x}</option>)}
+                </select>
+              </div>
+            )}
             <div className={field + " flex w-72 items-center gap-2"}>
               <Search className="size-3.5 text-slate-700" />
               <input
@@ -767,7 +782,7 @@ export default function TeacherDashboard() {
                 onChange={(e) => setSearch(e.target.value)}
               />
             </div>
-            <button type="button" onClick={() => { setSearch(""); setGender(""); setFromDate(""); setToDate(""); }} className="text-[0.7rem] font-medium text-slate-700">View All →</button>
+            <button type="button" onClick={() => { setSearch(""); setGender(""); setFromDate(""); setToDate(""); setSubjectSel(""); }} className="text-[0.7rem] font-medium text-slate-700">View All →</button>
           </div>
 
           <table className="w-full text-left text-[0.72rem]">
