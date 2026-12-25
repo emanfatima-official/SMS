@@ -163,7 +163,7 @@ export default function ChallanSheet({ data, copies = 3, hideRoll = false }: { d
   // the details at the top: big slip = 4 or 5 lines of two columns, small slip = one detail per line (as before)
   const pairs: [string, string, string, string][] = [
     ["Registration No", data.registrationNo || "-", "Challan No.", data.no],
-    ["Student Name", data.studentName, "", ""],
+    ["Student Name", data.studentName, "Father Name", data.fatherName || "-"],
     ["Class", classText, "Campus", data.campusLabel ? campusText(data.campusLabel) : "-"],
     ["Due Date", fmtDate(data.dueDate), data.paidDate ? "Payment Date" : "", data.paidDate ? fmtDate(data.paidDate) : ""],
   ];
@@ -176,6 +176,7 @@ export default function ChallanSheet({ data, copies = 3, hideRoll = false }: { d
   const infoRows: string[][] = [
     ["Challan No.", data.no],
     ["Student Name", data.studentName],
+    ["Father Name", data.fatherName || "-"],
     ["Registration No", data.registrationNo || "-"],
   ];
   if (data.tokenNo) {
@@ -189,9 +190,9 @@ export default function ChallanSheet({ data, copies = 3, hideRoll = false }: { d
   if (data.receivedAt) infoRows.push(["Received At", campusText(data.receivedAt)]);
   if (data.payMode) infoRows.push(["Payment Mode", data.payMode]);
 
-  const cellPad = big ? "0.3rem 0.45rem" : undefined;
-  // the Registration No and the Student Name lines are bigger and bold, so they are easy to see
-  const strong = (label: string) => label === "Registration No" || label === "Student Name";
+  const cellPad = big ? "0.2rem 0.45rem" : undefined;
+    // the Registration No and Student Name are written like the other lines (not bigger / bolder)
+  const strong = (_label: string) => false;
 
   return (
     <>
@@ -265,10 +266,10 @@ export default function ChallanSheet({ data, copies = 3, hideRoll = false }: { d
                       const wide = !p[2] && !p[3];
                       return (
                         <tr key={i}>
-                          <td className="whitespace-nowrap border border-blue-200 bg-blue-50" style={{ padding: cellPad, ...big1 }}>{p[0]}</td>
-                          <td className="border border-blue-200" colSpan={wide ? 3 : 1} style={{ padding: cellPad, wordBreak: "break-word", ...big1 }}>{p[1]}</td>
-                          {!wide && <td className="whitespace-nowrap border border-blue-200 bg-blue-50 font-semibold" style={{ padding: cellPad }}>{p[2]}</td>}
-                          {!wide && <td className="border border-blue-200 font-semibold" style={{ padding: cellPad, wordBreak: "break-word" }}>{p[3]}</td>}
+                          <td className="whitespace-nowrap border border-slate-600 bg-blue-50" style={{ padding: cellPad, ...big1 }}>{p[0]}</td>
+                          <td className="border border-slate-600" colSpan={wide ? 3 : 1} style={{ padding: cellPad, wordBreak: "break-word", ...big1 }}>{p[1]}</td>
+                          {!wide && <td className="whitespace-nowrap border border-slate-600 bg-blue-50 font-semibold" style={{ padding: cellPad }}>{p[2]}</td>}
+                          {!wide && <td className="border border-slate-600 font-semibold" style={{ padding: cellPad, wordBreak: "break-word" }}>{p[3]}</td>}
                         </tr>
                       );
                     })}
@@ -289,26 +290,26 @@ export default function ChallanSheet({ data, copies = 3, hideRoll = false }: { d
               )}
 
               {/* the fee: bigger on the big slip */}
-              <table className="mt-2 w-full border border-blue-300 font-semibold text-navy" style={fs(0.78)}>
+              <table className="mt-2 w-full border border-slate-600 font-semibold text-navy" style={fs(0.78)}>
                 <thead>
                   <tr className="bg-blue-100">
-                    <th className="w-10 border border-blue-300 px-1 text-left font-semibold" style={{ paddingTop: big ? 5 : 2, paddingBottom: big ? 5 : 2 }}>S.No.</th>
-                    <th className="border border-blue-300 px-1 text-left font-semibold" style={{ paddingTop: big ? 5 : 2, paddingBottom: big ? 5 : 2 }}>Fee Head</th>
-                    <th className="border border-blue-300 px-1 text-right font-semibold" style={{ paddingTop: big ? 5 : 2, paddingBottom: big ? 5 : 2 }}>Amount (Rs.)</th>
+                    <th className="w-10 border border-slate-600 px-1 text-left font-semibold" style={{ paddingTop: big ? 5 : 2, paddingBottom: big ? 5 : 2 }}>S.No.</th>
+                    <th className="border border-slate-600 px-1 text-left font-semibold" style={{ paddingTop: big ? 5 : 2, paddingBottom: big ? 5 : 2 }}>Fee Head</th>
+                    <th className="border border-slate-600 px-1 text-right font-semibold" style={{ paddingTop: big ? 5 : 2, paddingBottom: big ? 5 : 2 }}>Amount (Rs.)</th>
                   </tr>
                 </thead>
                 <tbody>
                   {data.heads.map((h, i) => (
                     <tr key={h.name}>
-                      <td className="border border-blue-200 px-1 text-center" style={{ paddingTop: big ? 6 : 2, paddingBottom: big ? 6 : 2 }}>{i + 1}</td>
-                      <td className="border border-blue-200 px-1" style={{ paddingTop: big ? 6 : 2, paddingBottom: big ? 6 : 2 }}>{h.name}</td>
-                      <td className="border border-blue-200 px-1 text-right" style={{ paddingTop: big ? 6 : 2, paddingBottom: big ? 6 : 2 }}>{num(h.amount)}</td>
+                      <td className="border border-slate-600 px-1 text-center" style={{ paddingTop: big ? 4 : 2, paddingBottom: big ? 4 : 2 }}>{i + 1}</td>
+                      <td className="border border-slate-600 px-1" style={{ paddingTop: big ? 4 : 2, paddingBottom: big ? 4 : 2 }}>{h.name}</td>
+                      <td className="border border-slate-600 px-1 text-right" style={{ paddingTop: big ? 4 : 2, paddingBottom: big ? 4 : 2 }}>{num(h.amount)}</td>
                     </tr>
                   ))}
                   <tr className="bg-blue-100 font-bold">
-                    <td className="border border-blue-300 px-1" style={{ paddingTop: big ? 6 : 2, paddingBottom: big ? 6 : 2 }} />
-                    <td className="border border-blue-300 px-1" style={{ paddingTop: big ? 6 : 2, paddingBottom: big ? 6 : 2 }}>{data.balance ? "Amount Received" : "Total Amount"}</td>
-                    <td className="border border-blue-300 px-1 text-right" style={{ paddingTop: big ? 6 : 2, paddingBottom: big ? 6 : 2 }}>{num(data.total)}</td>
+                    <td className="border border-slate-600 px-1" style={{ paddingTop: big ? 4 : 2, paddingBottom: big ? 4 : 2 }} />
+                    <td className="border border-slate-600 px-1" style={{ paddingTop: big ? 4 : 2, paddingBottom: big ? 4 : 2 }}>{data.balance ? "Amount Received" : "Total Amount"}</td>
+                    <td className="border border-slate-600 px-1 text-right" style={{ paddingTop: big ? 4 : 2, paddingBottom: big ? 4 : 2 }}>{num(data.total)}</td>
                   </tr>
                   {data.balance ? (
                     <tr className="bg-amber-50 font-semibold text-amber-800">

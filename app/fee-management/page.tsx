@@ -406,6 +406,7 @@ export default function FeeManagement() {
     { name: "Send Payment Reminders", note: "Send WhatsApp/SMS reminders to unpaid students.", icon: MessageCircle, onClick: openReminder, box: "#e8f8ef", iconBox: "#12a150" },
     { name: "Fee Reports", note: "View detailed fee reports and summaries.", icon: Plus, href: "/fee-management/reports", box: "#f1ecff", iconBox: "#6d3df0" },
     { name: "Get Challan", note: "Generate fee challan for selected student.", icon: Receipt, href: "/fee-management/challan", box: "#fff4e0", iconBox: "#f5a623" },
+    { name: "Family Code", note: "Create a family code, find a family and print the challans of brothers and sisters.", icon: Users, href: "/fee-management/family", box: "#f1ecff", iconBox: "#8b5cf6" },
     { name: "Student Fee Status", note: "Check fee status by student ID.", icon: UserRound, href: "/fee-management/status", box: "#eaf4ff", iconBox: "#1a8cff" },
     { name: "Fee Collections", note: "See who collected each fee and at which campus.", icon: Users, href: "/fee-management/collection", box: "#fdecf4", iconBox: "#ec4899" },
     { name: "Fee Structure", note: isAdmin ? "Set class-wise monthly fee, registration and annual charges." : "View the class-wise fees (only the owner can change them).", icon: Settings, href: "/fee-management/structure", box: "#e6fbff", iconBox: "#06b6d4" },

@@ -101,11 +101,12 @@ const catStyle: Record<FeeCategory, string> = {
 // students who left the school are not counted
 const isLeft = (s: any) => /inactive|left|struck|withdrawn|passed out/i.test(String(s?.status ?? ""));
 const gradeKey = (g: unknown) => normGrade(String(g ?? "")) || String(g ?? "").trim();
-// ready-made heads of the dropdown (the school can also type any other text). Put your heads here, for example: "Orphan", "Staff Child", "Sibling"
+// the heads of the dropdown: the category can only be chosen from this list (it cannot be typed). Add or change the heads here.
 const DISCOUNT_HEADS: string[] = ["Siblings Discount", "Teachers Son/Daughter", "Staff/Workers", "Orphans/Divorced/Widows", "Teachers/Punjab Police Son", "Relatives/Friends", "Special Discount"];
-// the Free table shows the same heads as the Discounted table (the school can still type any other text)
+// the Free table shows the same heads as the Discounted table
 const FREE_HEADS: string[] = DISCOUNT_HEADS;
-type RemarkField = "discount_category" | "free_category";
+// the category is chosen from the dropdown only; the remarks are free text (both are saved in the students table)
+type RemarkField = "discount_category" | "free_category" | "discount_remarks" | "free_remarks";
 
 function statusPill(s: string) {
   if (s === "Paid") return "bg-emerald-100 text-emerald-700";
@@ -182,13 +183,21 @@ export default function StudentFeeStatus() {
     loadClassData();
   }, []);
 
-  const register = useMemo(
-    () =>
-      cw
-        ? buildFeeRegister(cw.students, cw.fees, { campus: fCampus, grade: fClass, section: fSection }, regYear, { gradeOrder: GRADES, normGrade, typeLabel: paymentTypeLabel })
-        : null,
-    [cw, fCampus, fClass, fSection, regYear]
-  );
+  const register = useMemo(() => {
+    if (!cw) return null;
+    const reg = buildFeeRegister(cw.students, cw.fees, { campus: fCampus, grade: fClass, section: fSection }, regYear, { gradeOrder: GRADES, normGrade, typeLabel: paymentTypeLabel });
+    // Free students: an empty month box (not N/A) shows "Free" (on screen and in the print)
+    const freeIds = new Set(cw.students.filter((x: any) => x.is_free).map((x: any) => String(x.id)));
+    if (freeIds.size > 0 && reg?.registers) {
+      reg.registers.forEach((r) =>
+        r.students.forEach((st) => {
+          if (!freeIds.has(String(st.id))) return;
+          st.cells = st.cells.map((c: any) => (c.amount > 0 || c.na || String(c.dateText || "").trim() ? c : { ...c, dateText: "Free" }));
+        })
+      );
+    }
+    return reg;
+  }, [cw, fCampus, fClass, fSection, regYear]);
 
   // every student with his fee category (follows the Campus / Class / Section filters above)
   const catRows = useMemo(() => {
@@ -219,11 +228,6 @@ export default function StudentFeeStatus() {
   }, [students, structure, fCampus, fClass, fSection]);
   const catCount = (c: FeeCategory) => catRows.filter((x) => x.category === c).length;
   const catList = catRows.filter((x) => x.category === cat);
-  // dropdown heads: the ready-made heads + every text already saved for a student
-  const headsOf = (field: RemarkField, base: string[]) =>
-    Array.from(new Set([...base, ...students.map((x) => String(x[field] ?? "").trim()).filter(Boolean)]));
-  const discountHeads = useMemo(() => headsOf("discount_category", DISCOUNT_HEADS), [students]); // eslint-disable-line react-hooks/exhaustive-deps
-  const freeHeads = useMemo(() => headsOf("free_category", FREE_HEADS), [students]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ---------- fees received by month ----------
   const ymOk = (v: string) => /^\d{4}-\d{2}$/.test(v);
@@ -358,13 +362,13 @@ ${totalLine ? `<p style="margin-top:8px"><b>${esc(totalLine)}</b></p>` : ""}
       `Fee Categories - ${cat}`,
       `${fCampus || "All Campuses"} | ${fClass || "All Classes"} | ${fSection ? "Section " + fSection : "All Sections"}`,
       isFree
-        ? ["#", "Student Name", "Father Name", "Class", "Campus", "Free Category"]
-        : ["#", "Student Name", "Father Name", "Class", "Campus", "Student Fee", "Fee Structure", ...(cat === "Discounted" ? ["Discount", "Discount Category"] : [])],
+        ? ["#", "Student Name", "Father Name", "Class", "Campus", "Free Category", "Remarks"]
+        : ["#", "Student Name", "Father Name", "Class", "Campus", "Student Fee", "Fee Structure", ...(cat === "Discounted" ? ["Discount", "Discount Category", "Remarks"] : [])],
       catList.map((x, i) => {
         const base = [i + 1, nameOf(x.s), fatherOf(x.s), (normGrade(x.s.grade) || "") + (x.s.section ? " - " + x.s.section : ""), campusLabel(x.s.campus)];
-        if (isFree) return [...base, String(x.s.free_category ?? "")];
+        if (isFree) return [...base, String(x.s.free_category ?? ""), String(x.s.free_remarks ?? "")];
         const m = [...base, x.fee, x.base];
-        return cat === "Discounted" ? [...m, x.base - x.fee, String(x.s.discount_category ?? "")] : m;
+        return cat === "Discounted" ? [...m, x.base - x.fee, String(x.s.discount_category ?? ""), String(x.s.discount_remarks ?? "")] : m;
       }),
       `Total students: ${catList.length}`
     );
@@ -401,12 +405,12 @@ ${totalLine ? `<p style="margin-top:8px"><b>${esc(totalLine)}</b></p>` : ""}
     const q = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
     const isFree = cat === "Free";
     const head = isFree
-      ? ["S.No", "Student Name", "Father Name", "Class", "Section", "Campus", "Category", "Free Category"]
-      : ["S.No", "Student Name", "Father Name", "Class", "Section", "Campus", "Category", "Student Fee", "Fee Structure", "Discount", "Discount Category"];
+      ? ["S.No", "Student Name", "Father Name", "Class", "Section", "Campus", "Category", "Free Category", "Remarks"]
+      : ["S.No", "Student Name", "Father Name", "Class", "Section", "Campus", "Category", "Student Fee", "Fee Structure", "Discount", "Discount Category", "Remarks"];
     const body = catList.map((x, i) =>
       isFree
-        ? [i + 1, nameOf(x.s), fatherOf(x.s), normGrade(x.s.grade), x.s.section || "", x.s.campus || "", x.category, String(x.s.free_category ?? "")]
-        : [i + 1, nameOf(x.s), fatherOf(x.s), normGrade(x.s.grade), x.s.section || "", x.s.campus || "", x.category, x.fee, x.base, x.category === "Discounted" ? x.base - x.fee : 0, x.category === "Discounted" ? String(x.s.discount_category ?? "") : ""]
+        ? [i + 1, nameOf(x.s), fatherOf(x.s), normGrade(x.s.grade), x.s.section || "", x.s.campus || "", x.category, String(x.s.free_category ?? ""), String(x.s.free_remarks ?? "")]
+        : [i + 1, nameOf(x.s), fatherOf(x.s), normGrade(x.s.grade), x.s.section || "", x.s.campus || "", x.category, x.fee, x.base, x.category === "Discounted" ? x.base - x.fee : 0, x.category === "Discounted" ? String(x.s.discount_category ?? "") : "", x.category === "Discounted" ? String(x.s.discount_remarks ?? "") : ""]
     );
     const csv = "\ufeff" + [head, ...body].map((r) => r.map(q).join(",")).join("\r\n");
     const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8;" }));
@@ -670,28 +674,41 @@ const body: (string | number)[][] = list.map(({ st }, i) => [
 
   const show = (t: string) => (loading ? "-" : t);
 
-  // the remark box of one student: choose a head from the dropdown or type any text, then Save
-  const remarkCell = (st: any, field: RemarkField, listId: string) => {
+  // one box of a student: the category (a dropdown, nothing can be typed) or the remarks (free text), then Save
+  const remarkCell = (st: any, field: RemarkField, heads?: string[]) => {
     const id = String(st.id);
     const k = field + ":" + id;
     const savedValue = String(st[field] ?? "");
     const value = dcDraft[k] ?? savedValue;
     const changed = value.trim() !== savedValue.trim();
     const state = dcState[k];
+    const change = (v: string) => {
+      setDcDraft((p) => ({ ...p, [k]: v }));
+      setDcState((p) => ({ ...p, [k]: undefined as any }));
+    };
+    // an old category that is not in the list is still shown, so it is not lost
+    const options = heads ? Array.from(new Set([...heads, ...(savedValue.trim() ? [savedValue.trim()] : [])])) : [];
     return (
       <td className="px-2 py-1">
         <div className="flex items-center gap-1">
-          <input
-            list={listId}
-            className="w-52 rounded-md border border-slate-300 bg-white px-2 py-1 text-xs text-navy outline-none focus:border-brand"
-            placeholder="Choose or type..."
-            value={value}
-            onChange={(e) => {
-              setDcDraft((p) => ({ ...p, [k]: e.target.value }));
-              setDcState((p) => ({ ...p, [k]: undefined as any }));
-            }}
-            onKeyDown={(e) => e.key === "Enter" && changed && state !== "saving" && saveRemark(st, field)}
-          />
+          {heads ? (
+            <select
+              className="w-52 rounded-md border border-slate-300 bg-white px-2 py-1 text-xs text-navy outline-none focus:border-brand"
+              value={value}
+              onChange={(e) => change(e.target.value)}
+            >
+              <option value="">Select category</option>
+              {options.map((h) => <option key={h} value={h}>{h}</option>)}
+            </select>
+          ) : (
+            <input
+              className="w-52 rounded-md border border-slate-300 bg-white px-2 py-1 text-xs text-navy outline-none focus:border-brand"
+              placeholder="Write remarks..."
+              value={value}
+              onChange={(e) => change(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && changed && state !== "saving" && saveRemark(st, field)}
+            />
+          )}
           <button
             type="button"
             onClick={() => saveRemark(st, field)}
@@ -867,21 +884,19 @@ const body: (string | number)[][] = list.map(({ st }, i) => [
                 </button>
               ))}
             </div>
-            <datalist id="discount-heads">{discountHeads.map((h) => <option key={h} value={h} />)}</datalist>
-            <datalist id="free-heads">{freeHeads.map((h) => <option key={h} value={h} />)}</datalist>
             {dcError && <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-600">{dcError}</p>}
             <div className="max-h-96 overflow-auto rounded-lg border border-slate-200">
               <table className="w-full text-left text-xs">
                 <thead className="sticky top-0 bg-blue-50">
                   <tr>
-                    {["#", "Student Name", "Father Name", "Class", "Campus", ...(cat === "Free" ? ["Free Category"] : ["Student Fee", "Fee Structure"]), ...(cat === "Discounted" ? ["Discount", "Discount Category"] : [])].map((h) => (
+                    {["#", "Student Name", "Father Name", "Class", "Campus", ...(cat === "Free" ? ["Free Category", "Remarks"] : ["Student Fee", "Fee Structure"]), ...(cat === "Discounted" ? ["Discount", "Discount Category", "Remarks"] : [])].map((h) => (
                       <th key={h} className="whitespace-nowrap px-2 py-2 font-normal text-brand">{h}</th>
                     ))}
                   </tr>
                 </thead>
                 <tbody>
                   {catList.length === 0 && (
-                    <tr><td colSpan={9} className="p-5 text-center text-muted">{loading ? "Loading..." : "No students in this category."}</td></tr>
+                    <tr><td colSpan={10} className="p-5 text-center text-muted">{loading ? "Loading..." : "No students in this category."}</td></tr>
                   )}
                   {catList.map((x, i) => (
                     <tr key={x.s.id} className="border-b border-slate-100">
@@ -893,8 +908,10 @@ const body: (string | number)[][] = list.map(({ st }, i) => [
                       {cat !== "Free" && <td className="px-2 py-1.5 text-navy">{x.fee > 0 ? money(x.fee) : "-"}</td>}
                       {cat !== "Free" && <td className="px-2 py-1.5 text-brand">{x.base > 0 ? money(x.base) : "-"}</td>}
                       {cat === "Discounted" && <td className="px-2 py-1.5 font-medium text-amber-700">{money(x.base - x.fee)}</td>}
-                      {cat === "Discounted" && remarkCell(x.s, "discount_category", "discount-heads")}
-                      {cat === "Free" && remarkCell(x.s, "free_category", "free-heads")}
+                      {cat === "Discounted" && remarkCell(x.s, "discount_category", DISCOUNT_HEADS)}
+                      {cat === "Discounted" && remarkCell(x.s, "discount_remarks")}
+                      {cat === "Free" && remarkCell(x.s, "free_category", FREE_HEADS)}
+                      {cat === "Free" && remarkCell(x.s, "free_remarks")}
                     </tr>
                   ))}
                 </tbody>
@@ -1090,8 +1107,8 @@ const body: (string | number)[][] = list.map(({ st }, i) => [
                         <td className={regTd + " sticky z-10 whitespace-nowrap bg-white"} style={{ left: 120 }}>{st.name}</td>
                         {st.cells.map((c, i) => (
                           <td key={i} className="border-b border-r border-blue-300 p-0">
-                            <div className="h-5 overflow-hidden whitespace-nowrap border-b border-blue-200 text-center text-[11px] font-semibold leading-5 text-emerald-700">{c.amount > 0 ? Math.round(c.amount).toLocaleString("en-US") : c.na ? <span className="font-normal text-slate-400">N/A</span> : ""}</div>
-                            <div className="h-5 overflow-hidden whitespace-nowrap text-center text-[10px] leading-5 text-navy">{c.dateText}</div>
+                            <div className="h-5 overflow-hidden whitespace-nowrap border-b border-blue-200 text-center text-[11px] font-semibold leading-5 text-emerald-700">{c.amount > 0 ? Math.round(c.amount).toLocaleString("en-US") : c.na ? <span className="font-normal text-slate-400">N/A</span> : c.dateText === "Free" ? <span className="text-violet-700">Free</span> : ""}</div>
+                            <div className="h-5 overflow-hidden whitespace-nowrap text-center text-[10px] leading-5 text-navy">{c.dateText === "Free" && !(c.amount > 0) ? "" : c.dateText}</div>
                           </td>
                         ))}
                       </tr>

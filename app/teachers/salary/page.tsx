@@ -316,6 +316,47 @@ async function removeSalaryFromLedger(recordId: string | number) {
   if (error) throw new Error(error.message);
 }
 
+/* ---------------- Salary slip ---------------- */
+// Salary Paid hone par slip ka record save karo (dobara chale to update hota hai, duplicate nahi banta)
+async function saveSlip(p: { recordId: string | number; name: string; empId: string; designation: string; subject: string; campus: string; month: string; year: number | string; basic: number; allowances: number; deductions: number; advance: number; absentDays: number; absentDed: number; net: number; by: string }) {
+  const mi = MONTHS.indexOf(p.month);
+  let present = 0;
+  try {
+    const att = await getAttendanceMap(mi, Number(p.year));
+    present = presentDaysFrom(att.get(norm(p.name) + "|" + norm(p.empId)), mi, Number(p.year));
+  } catch {}
+  const { error } = await supabase.from("salary_slips").upsert(
+    {
+      slip_no: `SLP-${p.year}${pad2(mi + 1)}-${p.empId || p.recordId}`,
+      salary_record_id: String(p.recordId),
+      teacher_name: p.name,
+      employee_id: p.empId,
+      designation: p.designation,
+      subject: p.subject,
+      campus: p.campus,
+      month: p.month,
+      year: Number(p.year),
+      basic_salary: p.basic,
+      allowances: p.allowances,
+      deductions: p.deductions,
+      advance_deduction: p.advance,
+      absent_days: p.absentDays,
+      absent_deduction: p.absentDed,
+      present_days: present,
+      net_salary: p.net,
+      paid_date: isoOf(new Date()),
+      generated_by: p.by,
+    },
+    { onConflict: "salary_record_id" }
+  );
+  if (error) throw new Error(error.message);
+}
+
+// Salary wapas Pending / delete ho to slip bhi hata do
+async function removeSlip(recordId: string | number) {
+  const { error } = await supabase.from("salary_slips").delete().eq("salary_record_id", String(recordId));
+  if (error) throw new Error(error.message);
+}
 
 function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   return (
@@ -361,7 +402,7 @@ export default function TeacherSalaryRecord() {
   const perPage = Math.max(1, Math.min(1000, parseInt(perPageInput, 10) || 10));
   const [menuId, setMenuId] = useState<string | null>(null);
   const [menuPos, setMenuPos] = useState<{ top: number; left: number }>({ top: 0, left: 0 });
-  const [adminMsg, setAdminMsg] = useState(false);
+  
   const [viewing, setViewing] = useState<any | null>(null);
   const [adding, setAdding] = useState(false);
   const [form, setForm] = useState(emptyForm);
@@ -380,6 +421,7 @@ const [absentDed, setAbsentDed] = useState(0);
   const [genSkipped, setGenSkipped] = useState(0);
     const [presentMap, setPresentMap] = useState<Record<string, number>>({});
 const [editing, setEditing] = useState<any | null>(null);
+const [slip, setSlip] = useState<any | null>(null);
 const [editForm, setEditForm] = useState({ allowances: "", deductions: "", advance: "" });
 
  async function loadData() {
@@ -522,22 +564,7 @@ absent_deduction: absentDed,
       }
     }
 
-    if (form.status === "Paid" && inserted) {
-      try {
-        await postSalaryToLedger({
-          recordId: inserted.id,
-          name: nameOf(t),
-          empId: empOf(t),
-          campus: t.campus ?? "",
-          month: form.month,
-          year: Number(form.year),
-          amount: formNet,
-          by: profile?.fullName || "System",
-        });
-      } catch (e) {
-        alert("Record saved but the ledger entry could not be created: " + (e instanceof Error ? e.message : ""));
-      }
-    }
+   
 
     setBusy(false);
   setAdding(false);
@@ -580,11 +607,29 @@ setAbsentDed(0);
     } catch (e) {
       alert("Status changed but the ledger could not be updated: " + (e instanceof Error ? e.message : ""));
     }
+    try {
+      if (status === "Paid") {
+        await saveSlip({
+          recordId: r.id, name: r.teacher_name, empId: r.employee_id, designation: r.designation ?? "", subject: r.subject ?? "",
+          campus: r.campus, month: r.month, year: r.year, basic: num(r.basic_salary), allowances: num(r.allowances),
+          deductions: num(r.deductions), advance: num(r.advance_deduction), absentDays: num(r.absent_days),
+          absentDed: num(r.absent_deduction), net: net(r), by: profile?.fullName || "System",
+        });
+      } else {
+        await removeSlip(r.id);
+      }
+    } catch (e) {
+      alert("Status changed but the salary slip could not be updated: " + (e instanceof Error ? e.message : ""));
+    }
+    if (status === "Paid") await openSlip(r); // Paid hote hi slip khul jaye
+
     loadData();
   }
 
   async function removeRecord(r: any) {
     setMenuId(null);
+        if (r.status === "Paid") return alert("A Paid salary record cannot be deleted.");
+
         if (!ownsCampus(r.campus)) return alert("You can only delete records from your own campus.");
      if (!confirm(`Delete the ${r.month} ${r.year} record of ${r.teacher_name}?`)) return;
     // Paid record delete ho to advance ki recovery wapas ulat do
@@ -602,9 +647,25 @@ setAbsentDed(0);
         return alert("Failed to remove the ledger entry: " + (e instanceof Error ? e.message : ""));
       }
     }
+        try { await removeSlip(r.id); } catch {}
     const { error } = await supabase.from("salary_records").delete().eq("id", r.id);
     if (error) return alert("Failed to delete: " + error.message);
     loadData();
+  }
+
+  // Slip kholo: pehle save hui slip, na mile to record se bana do (purane Paid records ke liye)
+  async function openSlip(r: any) {
+    const { data } = await supabase.from("salary_slips").select("*").eq("salary_record_id", String(r.id)).maybeSingle();
+    setSlip(
+      data || {
+        slip_no: "SLP-" + r.year + pad2(MONTHS.indexOf(r.month) + 1) + "-" + (r.employee_id || r.id),
+        teacher_name: r.teacher_name, employee_id: r.employee_id, designation: r.designation, subject: r.subject,
+        campus: r.campus, month: r.month, year: r.year,
+        basic_salary: r.basic_salary, allowances: r.allowances, deductions: r.deductions,
+        advance_deduction: r.advance_deduction, absent_days: r.absent_days, absent_deduction: r.absent_deduction,
+        present_days: presentMap[r.id] ?? 0, net_salary: net(r), paid_date: "",
+      }
+    );
   }
 
   // Give Advance modal ka save
@@ -844,24 +905,8 @@ const td = "border-r border-slate-100 px-2 py-3 text-center text-[11px] text-nav
                       <>
                         <div className="fixed inset-0 z-10" onClick={() => setMenuId(null)} />
                         <div style={{ top: menuPos.top, left: menuPos.left }} className="fixed z-20 w-40 rounded-lg border border-slate-200 bg-white py-1 shadow-lg">
-                         {r.status !== "Paid" ? (
+{r.status !== "Paid" && (
   <button type="button" onClick={() => setStatus(r, "Paid")} className="block w-full px-3 py-1.5 text-left text-xs text-navy hover:bg-blue-50">Mark as Paid</button>
-) : (
-  <button
-    type="button"
-    onClick={() => {
-      if (!isAdmin) {
-        setMenuId(null);
-        setAdminMsg(true);
-        return;
-      }
-      if (confirm(`Change the Paid ${r.month} ${r.year} record of ${r.teacher_name} back to Pending?`)) setStatus(r, "Pending");
-      else setMenuId(null);
-    }}
-    className="block w-full px-3 py-1.5 text-left text-xs text-navy hover:bg-blue-50"
-  >
-    Mark as Pending
-  </button>
 )}
 
 {r.status !== "Paid" && (
@@ -878,6 +923,7 @@ const td = "border-r border-slate-100 px-2 py-3 text-center text-[11px] text-nav
   </button>
 )}
                           <button type="button" onClick={() => { setMenuId(null); setAdvTeacher(r); }} className="block w-full px-3 py-1.5 text-left text-xs text-navy hover:bg-blue-50">Advance details</button>
+                                                    {r.status === "Paid" && <button type="button" onClick={() => { setMenuId(null); openSlip(r); }} className="block w-full px-3 py-1.5 text-left text-xs text-navy hover:bg-blue-50">Salary slip</button>}
                           <button type="button" onClick={() => removeRecord(r)} className="block w-full px-3 py-1.5 text-left text-xs text-red-500 hover:bg-red-50">Delete record</button>
                         </div>
                       </>
@@ -933,6 +979,11 @@ const td = "border-r border-slate-100 px-2 py-3 text-center text-[11px] text-nav
               </div>
             ))}
           </div>
+                    {viewing.status === "Paid" && (
+            <div className="mt-4 flex justify-end">
+              <button type="button" onClick={() => { const v = viewing; setViewing(null); openSlip(v); }} className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white">Salary Slip</button>
+            </div>
+          )}
         </Modal>
       )}
 
@@ -1028,15 +1079,7 @@ const td = "border-r border-slate-100 px-2 py-3 text-center text-[11px] text-nav
         </Modal>
       )}
 
-{/* Contact admin popup */}
-{adminMsg && (
-  <Modal title="Action not allowed" onClose={() => setAdminMsg(false)}>
-    <p className="text-sm text-navy">This salary has already been marked as Paid. Please contact the admin to change it back to Pending.</p>
-    <div className="mt-4 flex justify-end">
-      <button type="button" onClick={() => setAdminMsg(false)} className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white">OK</button>
-    </div>
-  </Modal>
-)}
+
 
 {editing && (
   <Modal title={`Edit: ${editing.teacher_name} (${editing.month} ${editing.year})`} onClose={() => setEditing(null)}>
@@ -1070,6 +1113,64 @@ const td = "border-r border-slate-100 px-2 py-3 text-center text-[11px] text-nav
     </div>
   </Modal>
 )}
+
+      {/* Salary slip modal */}
+      {slip && (
+        <>
+          <style>{`
+            @media print {
+              body * { visibility: hidden !important; }
+              #print-slip, #print-slip * { visibility: visible !important; }
+              #print-slip { position: fixed; left: 0; top: 0; width: 100%; background: white; padding: 24px; }
+            }
+          `}</style>
+          <Modal title="Salary Slip" onClose={() => setSlip(null)}>
+            <div id="print-slip" className="text-sm text-navy">
+              <div className="mb-3 border-b-2 border-navy pb-3 text-center">
+                <h2 className="text-lg font-bold">Muslim Model High School Pattoki</h2>
+                <p className="text-xs text-muted">{slip.campus}</p>
+                <p className="mt-1 font-semibold">Salary Slip: {slip.month} {slip.year}</p>
+              </div>
+              <div className="mb-3 grid grid-cols-2 gap-x-6 gap-y-1 text-xs">
+                <span>Slip No: <b>{slip.slip_no}</b></span>
+                <span>Paid Date: <b>{slip.paid_date || "-"}</b></span>
+                <span>Name: <b>{slip.teacher_name}</b></span>
+                <span>Employee ID: <b>{slip.employee_id || "-"}</b></span>
+                <span>Designation: <b>{slip.designation || "-"}</b></span>
+                <span>Subject: <b>{slip.subject || "-"}</b></span>
+                <span>Present: <b>{num(slip.present_days)} days</b></span>
+                <span>Absent: <b>{num(slip.absent_days)} days</b></span>
+              </div>
+              <table className="w-full border border-slate-300 text-xs">
+                <thead className="bg-slate-100">
+                  <tr><th className="border border-slate-300 px-2 py-1.5 text-left">Earnings</th><th className="border border-slate-300 px-2 py-1.5 text-right">Rs.</th><th className="border border-slate-300 px-2 py-1.5 text-left">Deductions</th><th className="border border-slate-300 px-2 py-1.5 text-right">Rs.</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td className="border border-slate-300 px-2 py-1.5">Basic Salary</td><td className="border border-slate-300 px-2 py-1.5 text-right">{money(slip.basic_salary)}</td><td className="border border-slate-300 px-2 py-1.5">Absent</td><td className="border border-slate-300 px-2 py-1.5 text-right">{money(slip.absent_deduction)}</td></tr>
+                  <tr><td className="border border-slate-300 px-2 py-1.5">Allowances</td><td className="border border-slate-300 px-2 py-1.5 text-right">{money(slip.allowances)}</td><td className="border border-slate-300 px-2 py-1.5">Advance</td><td className="border border-slate-300 px-2 py-1.5 text-right">{money(slip.advance_deduction)}</td></tr>
+                  <tr><td className="border border-slate-300 px-2 py-1.5"></td><td className="border border-slate-300 px-2 py-1.5"></td><td className="border border-slate-300 px-2 py-1.5">Other Deductions</td><td className="border border-slate-300 px-2 py-1.5 text-right">{money(slip.deductions)}</td></tr>
+                  <tr className="font-semibold">
+                    <td className="border border-slate-300 px-2 py-1.5">Total Earnings</td><td className="border border-slate-300 px-2 py-1.5 text-right">{money(num(slip.basic_salary) + num(slip.allowances))}</td>
+                    <td className="border border-slate-300 px-2 py-1.5">Total Deductions</td><td className="border border-slate-300 px-2 py-1.5 text-right">{money(num(slip.absent_deduction) + num(slip.advance_deduction) + num(slip.deductions))}</td>
+                  </tr>
+                </tbody>
+              </table>
+              <div className="mt-3 flex justify-between rounded bg-sky-50 px-4 py-3 text-base font-bold print:border print:border-slate-300">
+                <span>Net Salary</span><span>Rs. {money(slip.net_salary)}</span>
+              </div>
+              <div className="mt-10 flex justify-between text-xs">
+                <span className="border-t border-slate-400 pt-1">Teacher Signature</span>
+                <span className="border-t border-slate-400 pt-1">Principal / Accountant</span>
+              </div>
+            </div>
+            <div className="mt-4 flex justify-end gap-2 print:hidden">
+              <button type="button" onClick={() => setSlip(null)} className="rounded-lg border border-slate-300 px-4 py-2 text-sm text-navy">Close</button>
+              <button type="button" onClick={() => window.print()} className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white">Print Slip</button>
+            </div>
+          </Modal>
+        </>
+      )}
+
       {/* Advance details modal */}
       {advTeacher && (
         <Modal title={`Advance details: ${advTeacher.teacher_name}`} onClose={() => setAdvTeacher(null)}>
