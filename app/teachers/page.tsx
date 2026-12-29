@@ -429,7 +429,7 @@ export default function TeacherDashboard() {
     fields.forEach((f) => {
       if (f.key === "campus") return;
       const v = val(f.key);
-      payload[f.key] = f.type === "number" ? Number(v) || 0 : f.type === "date" ? v || null : v;
+      payload[f.key] = f.type === "number" ? Number(v) || 0 : f.type === "date" ? v || null : (f.key === "email" || f.key === "cnic") && !String(v).trim() ? null : v;
     });
     payload.campus = saveCampus;
     payload.status = val("status") || "Active";

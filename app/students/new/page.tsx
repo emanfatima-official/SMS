@@ -130,10 +130,10 @@ export default function NewStudent() {
     if (rolls && !form.roll_number) setForm((prev) => (prev.roll_number ? prev : { ...prev, roll_number: nextRoll(rolls) }));
   }, [rolls, form.roll_number]);
 
-  // Registration Number: B-1234 for a boy, F-1234 for a girl. It never repeats an existing number.
+  // Registration Number: B-1234 for a male, F-1234 for a female. It never repeats an existing number.
   useEffect(() => {
     if (!form.gender) return;
-    const prefix = form.gender === "Girl" ? "F" : "B";
+    const prefix = form.gender === "Female" || form.gender === "Girl" ? "F" : "B";
     const used = new Set(students.map((s) => String(s.registration_number ?? "")));
     let code = "";
     do {
@@ -266,8 +266,8 @@ export default function NewStudent() {
                   <Contact className="size-3.5 text-muted" />
                   <select className={input} value={form.gender} onChange={(e) => update("gender", e.target.value)}>
                     <option value="">Select gender</option>
-                    <option value="Boy">Boy</option>
-                    <option value="Girl">Girl</option>
+                    <option value="Male">Male</option>
+                    <option value="Female">Female</option>
                   </select>
                 </div>
               </div>

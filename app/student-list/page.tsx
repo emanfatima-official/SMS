@@ -143,7 +143,7 @@ export default function Students() {
 
   const [modal, setModal] = useState<null | "view" | "edit" | "demote">(null);
   const [active, setActive] = useState<Student | null>(null);
-  const [editForm, setEditForm] = useState({ name: "", father: "", grade: "", section: "", gender: "Boy", status: "Active", campus: "", phone: "", monthly_fee: "", discount_category: "", free_category: "", reg: "", fee_start: "" });
+  const [editForm, setEditForm] = useState({ name: "", father: "", grade: "", section: "", gender: "Male", status: "Active", campus: "", phone: "", monthly_fee: "", discount_category: "", free_category: "", reg: "", fee_start: "" });
   const [feeHint, setFeeHint] = useState(""); // the month of the oldest fee record of the student being edited
   const [busy, setBusy] = useState(false);
 
@@ -319,7 +319,7 @@ export default function Students() {
       father: s.father,
       grade: s.grade,
       section: s.section,
-      gender: s.gender === "Female" ? "Girl" : "Boy",
+      gender: s.gender === "Female" ? "Female" : "Male",
       status: s.status,
       campus: s.campus,
       phone: String(s.raw[phoneKey] ?? ""),
@@ -761,7 +761,7 @@ export default function Students() {
                     {s.gender ? (
                       <span className={"flex items-center gap-1 " + (s.gender === "Female" ? "text-pink-500" : "text-blue-600")}>
                         <i className={"inline-block size-2 rounded-full " + (s.gender === "Female" ? "bg-pink-500" : "bg-blue-600")}></i>
-                        {s.gender === "Female" ? "Girl" : "Boy"}
+                        {s.gender === "Female" ? "Female" : "Male"}
                       </span>
                     ) : "-"}
                   </td>
@@ -885,8 +885,8 @@ export default function Students() {
             <div>
               <label className="mb-1 block font-medium text-navy">Gender</label>
               <select className={field + " w-full"} value={editForm.gender} onChange={(e) => setEditForm({ ...editForm, gender: e.target.value })}>
-                <option value="Boy">Boy</option>
-                <option value="Girl">Girl</option>
+                <option value="Male">Male</option>
+                <option value="Female">Female</option>
               </select>
             </div>
             <div>

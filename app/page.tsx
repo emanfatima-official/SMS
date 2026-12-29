@@ -1063,14 +1063,6 @@ export default function Dashboard() {
                     </div>
                   </Link>
                 )}
-                {/* 3) Student Fee Months */}
-                <Link href={ROUTES.feeMonths} className="flex items-center gap-3 rounded-lg bg-violet-50 p-3 text-left">
-                  <span className="grid size-10 shrink-0 place-items-center rounded-lg bg-violet-600 text-white"><Wallet className="size-5" /></span>
-                  <div>
-                    <b className="block text-xs text-navy">Student Fee Months</b>
-                    <small className="block text-[0.65rem] leading-tight text-slate-700">See the paid and unpaid months of a student.</small>
-                  </div>
-                </Link>
                 {/* 4) Student List: the Student dashboard without the graphs */}
                 <Link href={ROUTES.studentList} className="flex items-center gap-3 rounded-lg bg-emerald-50 p-3 text-left">
                   <span className="grid size-10 shrink-0 place-items-center rounded-lg bg-emerald-600 text-white"><Users className="size-5" /></span>

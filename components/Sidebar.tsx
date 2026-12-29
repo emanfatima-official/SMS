@@ -33,7 +33,7 @@ const navItems = [
   { icon: CalendarCheck, name: "Attendance", href: "/attendance", module: "attendance" },
   { icon: NotebookText, name: "Examination and Result", href: "/examinations", module: "exams" },
   { icon: GraduationCap, name: "Classes and Section", href: "/classes", module: "classes" },
-  { icon: UserCog, name: "Teacher", href: "/teachers", module: "teachers" },
+  { icon: UserCog, name: "Teacher and Staff", href: "/teachers", module: "teachers" },
   { icon: BookText, name: "Ledger and Expenses", href: "/ledger", module: "ledger" },
   { icon: BarChart3, name: "Reports", href: "/reports", module: "reports" },
   { icon: Settings, name: "Setting", href: "/settings", module: "" },
