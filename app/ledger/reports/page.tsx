@@ -3,7 +3,7 @@
 
 import { useState, useEffect } from "react";
 import Link from "next/link";
-import { ArrowLeft, FileText, Wallet, CalendarDays, Layers, Search, Download, Pencil, Trash2, Calendar, Building2, CreditCard, X } from "lucide-react";
+import { ArrowLeft, FileText, Wallet, CalendarDays, Layers, Search, Download, Pencil, Trash2, Calendar, Building2, BarChart3, Printer, X } from "lucide-react";
 import { campuses } from "@/components/campusData";
 import { supabase } from "@/components/supabaseClient";
 import { useProfile } from "@/components/profileContext";
@@ -92,8 +92,9 @@ export default function ExpenseReport() {
   const [to, setTo] = useState(today);
   const [campusSel, setCampusSel] = useState<string | null>(null);
   const campus = campusSel ?? (seeAll ? "" : myCampus);
-  const [fCategory, setFCategory] = useState("");
-  const [fType, setFType] = useState("");
+  // which report is shown: "expense" = all expenses, "bycat" = category-wise summary, "cat:<name>" = one category
+  const [report, setReport] = useState("expense");
+  const fCategory = report.startsWith("cat:") ? report.slice(4) : "";
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
 
@@ -144,7 +145,7 @@ export default function ExpenseReport() {
   }, [profile, myCampus]);
   useEffect(() => {
     setPage(1);
-  }, [from, to, campus, fCategory, fType, search]);
+  }, [from, to, campus, report, search]);
 
   // ---------- who can change an entry (same rules as the Ledger page) ----------
   const ownsEntry = (e: Entry) => seeAll || sameText(e.campus, myCampus);
@@ -167,7 +168,7 @@ export default function ExpenseReport() {
     e.entry_date <= t &&
     (!campus || sameText(e.campus, campus)) &&
     (!fCategory || sameText(e.category, fCategory)) &&
-    (!fType || e.type === fType);
+    e.type === "Expense";
 
   const list = entries.filter((e) => matches(e, from, to));
   const expenses = list.filter((e) => e.type === "Expense");
@@ -189,6 +190,23 @@ export default function ExpenseReport() {
     byCategory.set(k, (byCategory.get(k) || 0) + e.amount);
   });
   const top = Array.from(byCategory.entries()).sort((a, b) => b[1] - a[1])[0];
+  // category-wise summary (every expense category of the chosen dates and campus)
+  const catCount = new Map<string, number>();
+  expenses.forEach((e) => {
+    const k = e.category || "Uncategorized";
+    catCount.set(k, (catCount.get(k) || 0) + 1);
+  });
+  const catRows = Array.from(byCategory.entries())
+    .sort((a, b) => b[1] - a[1])
+    .map(([name, amount]) => ({ name, amount, count: catCount.get(name) || 0, percent: totalExpense ? (amount / totalExpense) * 100 : 0 }));
+  // the categories offered in the Report dropdown (the saved expense categories + any used in the entries)
+  const catOptions = Array.from(
+    new Set([
+      ...categories.filter((c) => c.type === "Expense").map((c) => c.name),
+      ...entries.filter((e) => e.type === "Expense" && e.category).map((e) => String(e.category)),
+    ])
+  ).sort((a, b) => a.localeCompare(b));
+  const reportTitle = report === "bycat" ? "Category-wise Expense Report" : report.startsWith("cat:") ? "Expense Report - " + report.slice(4) : "Expense Report - All Expenses";
 
   const records = list
     .filter((e) => {
@@ -220,10 +238,13 @@ export default function ExpenseReport() {
 
   // ---------- export ----------
   function exportCSV() {
-    if (records.length === 0) return alert("There are no records to export.");
+    if ((report === "bycat" ? catRows.length : records.length) === 0) return alert("There are no records to export.");
     const q = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
-    const header = ["Date", "Category", "Description", "Payment Type", "Amount", "Campus"];
-    const lines = records.map((e) => [e.entry_date, e.category, e.description, e.type, e.amount, e.campus].map(q).join(","));
+    const bycat = report === "bycat";
+    const header = bycat ? ["Category", "Entries", "Amount", "Percent"] : ["Date", "Category", "Description", "Payment Type", "Amount", "Campus"];
+    const lines = bycat
+      ? catRows.map((c) => [c.name, c.count, c.amount, c.percent.toFixed(1) + "%"].map(q).join(","))
+      : records.map((e) => [e.entry_date, e.category, e.description, e.type, e.amount, e.campus].map(q).join(","));
     const blob = new Blob(["\uFEFF" + [header.map(q).join(","), ...lines].join("\n")], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -231,6 +252,42 @@ export default function ExpenseReport() {
     a.download = `expense_report_${from}_to_${to}.csv`;
     a.click();
     URL.revokeObjectURL(url);
+  }
+
+  // ---------- print ----------
+  function printReport() {
+    const bycat = report === "bycat";
+    if ((bycat ? catRows.length : records.length) === 0) return alert("There are no records to print.");
+    const esc = (v: unknown) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const total = bycat ? totalExpense : records.reduce((s, e) => s + e.amount, 0);
+    const head = bycat ? ["Category", "Entries", "Amount", "%"] : ["#", "Date", "Category", "Description", "Campus", "Amount"];
+    const body = bycat
+      ? catRows.map((c) => `<tr><td>${esc(c.name)}</td><td class="r">${c.count}</td><td class="r">${money(c.amount)}</td><td class="r">${c.percent.toFixed(1)}%</td></tr>`).join("") +
+        `<tr class="t"><td>Total</td><td class="r">${expenses.length}</td><td class="r">${money(totalExpense)}</td><td class="r">100%</td></tr>`
+      : records.map((e, i) => `<tr><td>${i + 1}</td><td>${esc(fmtDate(e.entry_date))}</td><td>${esc(e.category || "-")}</td><td>${esc(e.description)}</td><td>${esc(e.campus || "-")}</td><td class="r">${money(e.amount)}</td></tr>`).join("") +
+        `<tr class="t"><td colspan="5">Total (${records.length} entries)</td><td class="r">${money(total)}</td></tr>`;
+    const html = `<!doctype html><html><head><meta charset="utf-8"><title>${esc(reportTitle)}</title><style>
+      body{font-family:Arial,sans-serif;margin:18px;color:#111}
+      h1{font-size:18px;margin:0 0 2px;text-align:center}h2{font-size:14px;margin:0 0 4px;text-align:center}
+      p{font-size:11px;margin:2px 0;text-align:center}
+      table{width:100%;border-collapse:collapse;margin-top:10px;font-size:11px}
+      th,td{border:1px solid #475569;padding:4px 6px;text-align:left}th{background:#e2e8f0}
+      .r{text-align:right}.t td{font-weight:bold;background:#f1f5f9}
+      @media print{@page{size:A4;margin:10mm}}
+    </style></head><body>
+      <h1>Muslim Model High School Pattoki</h1>
+      <h2>${esc(reportTitle)}</h2>
+      <p>${esc(fmtDate(from))} to ${esc(fmtDate(to))} &nbsp;|&nbsp; ${esc(campus || "All Campuses")}${search.trim() ? " &nbsp;|&nbsp; Search: " + esc(search.trim()) : ""}</p>
+      <p>Printed: ${esc(new Date().toLocaleString("en-GB"))}</p>
+      <table><thead><tr>${head.map((h) => `<th>${h}</th>`).join("")}</tr></thead><tbody>${body}</tbody></table>
+    </body></html>`;
+    const w = window.open("", "_blank");
+    if (!w) return alert("Please allow pop-ups to print the report.");
+    w.document.open();
+    w.document.write(html);
+    w.document.close();
+    w.focus();
+    setTimeout(() => w.print(), 400);
   }
 
   // ---------- edit / delete ----------
@@ -359,23 +416,17 @@ export default function ExpenseReport() {
             </div>
           </div>
           <div>
-            <label className="mb-1 block text-[0.7rem] font-medium text-navy">Category</label>
+            <label className="mb-1 block text-[0.7rem] font-medium text-navy">Report</label>
             <div className={filterBox}>
-              <Layers className="size-4 text-brand" />
-              <select className="bg-transparent outline-none" value={fCategory} onChange={(e) => setFCategory(e.target.value)}>
-                <option value="">All Categories</option>
-                {Array.from(new Set(categories.map((c) => c.name))).map((n) => <option key={n} value={n}>{n}</option>)}
-              </select>
-            </div>
-          </div>
-          <div>
-            <label className="mb-1 block text-[0.7rem] font-medium text-navy">Payment Type</label>
-            <div className={filterBox}>
-              <CreditCard className="size-4 text-brand" />
-              <select className="bg-transparent outline-none" value={fType} onChange={(e) => setFType(e.target.value)}>
-                <option value="">All Payment Types</option>
-                <option value="Income">Income</option>
-                <option value="Expense">Expense</option>
+              <BarChart3 className="size-4 text-brand" />
+              <select className="bg-transparent outline-none" value={report} onChange={(e) => setReport(e.target.value)}>
+                <option value="expense">Expense Report (All Expenses)</option>
+                <option value="bycat">Category-wise Expense Report</option>
+                {catOptions.length > 0 && (
+                  <optgroup label="Single Category">
+                    {catOptions.map((n) => <option key={n} value={"cat:" + n}>{n}</option>)}
+                  </optgroup>
+                )}
               </select>
             </div>
           </div>
@@ -401,7 +452,7 @@ export default function ExpenseReport() {
       {/* Expense records */}
       <section className={card}>
         <div className="mb-3 flex flex-wrap items-center gap-3">
-          <h3 className="mr-auto text-lg font-semibold text-navy">Expense Records</h3>
+          <h3 className="mr-auto text-lg font-semibold text-navy">{report === "bycat" ? "Category-wise Expenses" : report.startsWith("cat:") ? "Expense Records - " + report.slice(4) : "Expense Records"}</h3>
           <div className={filterBox + " w-64"}>
             <Search className="size-4 text-slate-700" />
             <input className="w-full bg-transparent outline-none" placeholder="Search description..." value={search} onChange={(e) => setSearch(e.target.value)} />
@@ -409,7 +460,45 @@ export default function ExpenseReport() {
           <button type="button" onClick={exportCSV} className="flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-navy hover:bg-blue-50">
             <Download className="size-4" /> Export
           </button>
+          <button type="button" onClick={printReport} className="flex items-center gap-2 rounded-lg bg-brand px-4 py-2 text-xs font-medium text-white hover:opacity-90">
+            <Printer className="size-4" /> Print
+          </button>
         </div>
+
+        {report === "bycat" ? (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-blue-50">
+                <tr>{["Category", "Entries", "Amount", "% of Total", ""].map((h) => <th key={h} className="px-3 py-2.5 font-semibold text-navy">{h}</th>)}</tr>
+              </thead>
+              <tbody>
+                {loading && <tr><td colSpan={5} className="p-5 text-center text-slate-700">Loading...</td></tr>}
+                {!loading && catRows.length === 0 && <tr><td colSpan={5} className="p-5 text-center text-slate-700">No expenses found for these options.</td></tr>}
+                {catRows.map((c) => (
+                  <tr key={c.name} className="border-b border-slate-100">
+                    <td className="px-3 py-3 text-navy">{c.name}</td>
+                    <td className="px-3 py-3 text-navy">{c.count}</td>
+                    <td className="whitespace-nowrap px-3 py-3 text-navy">{money(c.amount)}</td>
+                    <td className="px-3 py-3 text-navy">{c.percent.toFixed(1)}%</td>
+                    <td className="px-3 py-3">
+                      {c.name !== "Uncategorized" && <button type="button" onClick={() => setReport("cat:" + c.name)} className="text-brand hover:underline">View entries</button>}
+                    </td>
+                  </tr>
+                ))}
+                {!loading && catRows.length > 0 && (
+                  <tr className="bg-slate-50 font-bold text-navy">
+                    <td className="px-3 py-3">Total</td>
+                    <td className="px-3 py-3">{expenses.length}</td>
+                    <td className="whitespace-nowrap px-3 py-3">{money(totalExpense)}</td>
+                    <td className="px-3 py-3">100%</td>
+                    <td />
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+        <>
 
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
@@ -483,6 +572,8 @@ export default function ExpenseReport() {
             <button type="button" disabled={currentPage === totalPages} onClick={() => setPage(currentPage + 1)} className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 disabled:opacity-40">›</button>
           </div>
         </div>
+        </>
+        )}
       </section>
 
       {/* Edit entry */}

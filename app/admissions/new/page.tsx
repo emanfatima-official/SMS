@@ -86,7 +86,7 @@ async function fetchNextAppNumber(): Promise<string> {
 // Girls get the prefix F and boys get M, but the number sequence is shared (F-1006, M-1007, F-1008).
 // It also checks that the number is not already used by any student or application.
 async function fetchNextRegNumber(gender: string): Promise<string> {
-  const prefix = gender === "Girl" ? "F" : "M";
+  const prefix = gender === "Female" || gender === "Girl" ? "F" : "M";
   const { data } = await supabase
     .from("applications")
     .select("registration_number")
@@ -248,7 +248,7 @@ export default function NewApplication() {
     if (rolls && !form.roll_no) setForm((prev) => (prev.roll_no ? prev : { ...prev, roll_no: nextRoll(rolls) }));
   }, [rolls, form.roll_no]);
 
-  // when the gender is chosen, the next number in the sequence is shown with F (girl) or M (boy)
+  // when the gender is chosen, the next number in the sequence is shown with F (female) or M (male)
   useEffect(() => {
     if (!form.gender) return;
     fetchNextRegNumber(form.gender).then((code) => setForm((prev) => ({ ...prev, registration_number: code })));
@@ -777,8 +777,8 @@ export default function NewApplication() {
               <div className={field}>
                 <select className={input} value={form.gender} onChange={(e) => update("gender", e.target.value)}>
                   <option value="">Select gender</option>
-                  <option value="Boy">Boy</option>
-                  <option value="Girl">Girl</option>
+                  <option value="Male">Male</option>
+                  <option value="Female">Female</option>
                 </select>
               </div>
             </div>
